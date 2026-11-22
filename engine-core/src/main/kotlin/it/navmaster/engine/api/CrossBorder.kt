@@ -2443,7 +2443,7 @@ class CrossBorderDirections(
     /**
      * La chiave di [chooseTwo] nella memoria del servizio: i tre grafi (id, servizio, opzioni del router e
      * della richiesta, che decidono pesi e agganci), i punti del capo, del Paese di mezzo e dell'arrivo
-     * (raggi, versi, direzioni, pass_through), gli elenchi dei valichi (per identità), dove «evita» è
+     * (raggi, versi, direzioni, pass_through, `start_heading`), gli elenchi dei valichi (per identità), dove «evita» è
      * penalità. Null senza [RequestContext.useCache].
      */
     private fun transitKey(ctx: Ctx, prefix: Piece, mid: IntRange?, gMid: CountryGraph, suffix: IntRange, gEnd: CountryGraph, radius: (Int) -> Double): Any? {
@@ -2452,7 +2452,7 @@ class CrossBorderDirections(
         fun g(x: CountryGraph) = listOf(x.id, x.service.serial, x.graph.routerKey(ctx.options(x)), x.service.routeOptions(ctx.inGraph(x, r)))
         fun pts(ix: IntRange?) = ix?.map { i -> listOf(r.coordinates[i], radius(i), r.bearings?.getOrNull(i), r.passThroughAt(i)) }
         return listOf(g(ga), g(gMid), g(gEnd), prefix.points.toList(), prefix.radiuses.toList(), prefix.exact.toList(), prefix.bearings.toList(), prefix.passThrough.toList(),
-            pts(mid), pts(suffix), Ident(transfers(ga, gMid)), Ident(transfers(gMid, gEnd)), ctx.penalized, ctx.plain)
+            pts(mid), pts(suffix), Ident(transfers(ga, gMid)), Ident(transfers(gMid, gEnd)), ctx.penalized, ctx.plain, r.strictStart)
     }
 
     /** La chiave di [chooseExactTop] nella memoria del servizio, come [transitKey] (due grafi, i passaggi [cands]); null senza cache. */
@@ -2462,7 +2462,7 @@ class CrossBorderDirections(
         val r = ctx.request; val ga = prefix.graph
         fun g(x: CountryGraph) = listOf(x.id, x.service.serial, x.graph.routerKey(ctx.options(x)), x.service.routeOptions(ctx.inGraph(x, r)))
         return listOf("valico", g(ga), g(gb), prefix.points.toList(), prefix.radiuses.toList(), prefix.exact.toList(), prefix.bearings.toList(), prefix.passThrough.toList(),
-            suffix.map { i -> listOf(r.coordinates[i], radius(i), r.bearings?.getOrNull(i), r.passThroughAt(i)) }, Ident(transfers(ga, gb)), cands.size, ctx.penalized, ctx.plain)
+            suffix.map { i -> listOf(r.coordinates[i], radius(i), r.bearings?.getOrNull(i), r.passThroughAt(i)) }, Ident(transfers(ga, gb)), cands.size, ctx.penalized, ctx.plain, r.strictStart)
     }
 
     /**
@@ -2478,7 +2478,7 @@ class CrossBorderDirections(
         val borders = paths.flatMap { pa -> pa.zipWithNext() }.distinctBy { (x, y) -> x.id + ">" + y.id }.map { (x, y) -> Ident(transfers(x, y)) }
         return listOf("passo 1", (paths.flatten() + prefix.graph + gb).distinct().map { g(it) }, paths.map { pa -> pa.map { it.id } }, prefix.points.toList(), prefix.radiuses.toList(),
             prefix.exact.toList(), prefix.bearings.toList(), prefix.passThrough.toList(), suffix.map { i -> listOf(r.coordinates[i], radius(i), r.bearings?.getOrNull(i), r.passThroughAt(i)) },
-            borders, ctx.penalized, ctx.plain, together)
+            borders, ctx.penalized, ctx.plain, together, r.strictStart)
     }
 
     /** [chooseTwo] senza la memoria, coi passaggi [c01] e [c12] già filtrati. */

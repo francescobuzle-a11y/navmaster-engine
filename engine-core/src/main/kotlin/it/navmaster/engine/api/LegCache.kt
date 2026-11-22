@@ -18,9 +18,11 @@ internal data class SnapKey(val edge: Int, val wayIndex: Int, val tower: Boolean
 
 /**
  * Un tratto: le opzioni del router (`RoutingGraph.routerKey`), i due punti, il verso d'arrivo che
- * conta (`Router.arrivalKey`: -1, 0, 1) e le direzioni chieste (`bearings`, bit del Double; NaN se nessuna).
+ * conta (`Router.arrivalKey`: -1, 0, 1) e le direzioni chieste (`bearings`, bit del Double; NaN se nessuna);
+ * [strictStart]: la partenza con `navmaster.start_heading: "strict"` (`Router.route`).
  */
-internal data class LegKey(val options: RouteOptions, val from: SnapKey, val to: SnapKey, val arrival: Int, val fromHeading: Long, val toHeading: Long)
+internal data class LegKey(val options: RouteOptions, val from: SnapKey, val to: SnapKey, val arrival: Int, val fromHeading: Long, val toHeading: Long,
+                            val strictStart: Boolean = false)
 
 /**
  * Il tetto di archi comune a più cache dei tratti ([LegCache]): quelle dei servizi di un processo
@@ -209,8 +211,10 @@ internal class TransitCache(val maxEntries: Int = 64) {
     internal val keys: List<Any> @Synchronized get() = map.keys.toList()
 }
 
-/** Un aggancio: le opzioni del router (`RoutingGraph.routerKey`), la coordinata, il raggio, il controllo delle reti isolate, la direzione. */
-internal data class SnapCacheKey(val options: RouteOptions, val latBits: Long, val lonBits: Long, val radius: Double, val checkNetwork: Boolean, val headingBits: Long)
+/** Un aggancio: le opzioni del router (`RoutingGraph.routerKey`), la coordinata, il raggio, il controllo delle reti isolate, la direzione;
+ * [strictBits]: la tolleranza dell'aggancio con `navmaster.start_heading: "strict"` (`Router.snap`; NaN: come ORS). */
+internal data class SnapCacheKey(val options: RouteOptions, val latBits: Long, val lonBits: Long, val radius: Double, val checkNetwork: Boolean, val headingBits: Long,
+                                  val strictBits: Long = Double.NaN.toBits())
 
 /**
  * Gli agganci già fatti di un servizio (i [max] più recenti). Un punto non trovato non resta

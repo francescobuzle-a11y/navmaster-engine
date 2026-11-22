@@ -135,6 +135,14 @@ class CoreDijkstra(
     landmarks: CoreLandmarks? = null,
     /** Verificato ogni 256 nodi: [SearchCancelledException][it.navmaster.engine.routing.SearchCancelledException] ferma la ricerca. */
     private val cancel: CancelToken = CancelToken.NEVER,
+    /**
+     * Edge-based: in fase 1 (CH node-based fuori dal core) niente inversioni anche nei nodi che non
+     * sono capi: uno shortcut che riparte lungo l'arco con cui si è arrivati non si prende. Senza (il
+     * comportamento di sempre, come ORS) una partenza col verso opposto penalizzato (`bearings`) può
+     * raggiungere la torre alle spalle con uno shortcut che fa inversione poco dopo la partenza, più
+     * leggero della penalità. Solo per NavMaster `start_heading: "strict"` ([Router.route]).
+     */
+    private val phase1NoUturns: Boolean = false,
 ) {
     private val base = ch.base
     private val storage = ch.storage
@@ -257,10 +265,13 @@ class CoreDijkstra(
         // il capo di un arco agganciato: la prima mossa svolta dal tratto agganciato (all'indietro:
         // l'ultima svolta verso di esso). Fuori dal core non ci sono divieti, solo l'inversione sull'arco
         val snapEdge = if (edgeBased && s.parentEdge.getOrDefault(node, -1) < 0) ends.edgeAt(node) else -1
+        // [phase1NoUturns]: l'arco base con cui la fase 1 è arrivata qui (non da un capo)
+        val arrived = if (phase1NoUturns && edgeBased && snapEdge < 0) lastBaseEdge(s, node) else -1
         it.setBaseNode(node, reverse)
         while (it.next()) {
             val adj = it.adjNode
             if (s.settled.contains(adj)) continue
+            if (arrived >= 0 && storage.baseEdgeAt(it.chEdge, node) == arrived) continue
             var turn = 0.0
             if (snapEdge >= 0) {
                 val b = storage.baseEdgeAt(it.chEdge, node)

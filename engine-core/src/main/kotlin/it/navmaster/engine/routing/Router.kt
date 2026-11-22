@@ -115,8 +115,13 @@ class Router(
      * `min_network_size`: 200), cioè da cui si raggiungono e da cui sono raggiungibili almeno
      * [MIN_NETWORK_SIZE] nodi. Altrimenti un punto in una zona pedonale o su un tratto staccato
      * dal resto delle strade non avrebbe nessun percorso.
+     *
+     * [strictTolerance]: NavMaster `start_heading: "strict"` (solo per la partenza): la strada nella
+     * direzione [heading] si cerca entro [STRICT_HEADING_SNAP_DISTANCE] m (o il raggio chiesto, se
+     * minore) con questa tolleranza in gradi, invece dei 20 m / 30° di ORS; NaN = come ORS.
      */
-    fun snap(lat: Double, lon: Double, maxDistance: Double, pointIndex: Int, checkNetwork: Boolean = true, heading: Double = Double.NaN): Snap {
+    fun snap(lat: Double, lon: Double, maxDistance: Double, pointIndex: Int, checkNetwork: Boolean = true, heading: Double = Double.NaN,
+             strictTolerance: Double = Double.NaN): Snap {
         val excluded = HashSet<Int>()
         val snapFilter = EdgeFilter { e ->
             e.edge !in excluded && filter.accept(e) && (weighting.edgeWeight(e, false).isFinite() || weighting.edgeWeight(e, true).isFinite())
@@ -125,10 +130,13 @@ class Router(
         // given way (30°) in a direction the vehicle may drive; else the nearest road, as without
         // (a lorry on the motorway: its own carriageway, not the opposite one a few metres nearer)
         if (!heading.isNaN()) {
-            val withHeading = EdgeFilter { e -> snapFilter.accept(e) && headingMatches(e, lat, lon, heading) }
+            val strict = !strictTolerance.isNaN()
+            val near = minOf(maxDistance, if (strict) STRICT_HEADING_SNAP_DISTANCE else HEADING_SNAP_DISTANCE)
+            val tolerance = if (strict) strictTolerance else HEADING_SNAP_TOLERANCE
+            val withHeading = EdgeFilter { e -> snapFilter.accept(e) && headingMatches(e, lat, lon, heading, near, tolerance) }
             for (attempt in 0 until 4) {
-                val s = index.findClosest(lat, lon, withHeading, maxDistance = minOf(maxDistance, HEADING_SNAP_DISTANCE))
-                if (!s.isValid || s.distance > minOf(maxDistance, HEADING_SNAP_DISTANCE)) break
+                val s = index.findClosest(lat, lon, withHeading, maxDistance = near)
+                if (!s.isValid || s.distance > near) break
                 if (!checkNetwork) return s
                 val small = smallNetwork(s.edge) ?: return s
                 excluded.addAll(small)
@@ -148,11 +156,12 @@ class Router(
         throw PointNotFoundException("Nessuna strada percorribile entro %.0f m dal punto %d (%.6f, %.6f)".format(maxDistance, pointIndex, lon, lat), pointIndex)
     }
 
-    /** L'arco, vicino al punto (20 m), va nella direzione [heading] (30°) in un verso percorribile. */
-    private fun headingMatches(e: it.navmaster.engine.storage.BaseGraph.EdgeIterator, lat: Double, lon: Double, heading: Double): Boolean {
+    /** L'arco, vicino al punto (entro [near] m: 20 come ORS), va nella direzione [heading] (entro [tolerance] gradi: 30) in un verso percorribile. */
+    private fun headingMatches(e: it.navmaster.engine.storage.BaseGraph.EdgeIterator, lat: Double, lon: Double, heading: Double,
+                               near: Double, tolerance: Double): Boolean {
         val g = graph.fetchWayGeometry(e.edge, false, FetchMode.ALL)
         val k = Math.cos(Math.toRadians(lat))
-        var best = HEADING_SNAP_DISTANCE
+        var best = near
         var bearing = Double.NaN
         for (i in 0 until g.size - 1) {
             val ax = (g.lon(i) - lon) * k * DistanceCalc.METERS_PER_DEGREE; val ay = (g.lat(i) - lat) * DistanceCalc.METERS_PER_DEGREE
@@ -168,7 +177,7 @@ class Router(
         val aToB = e.baseNode == graph.nodeA(e.edge)
         val forwardOk = weighting.edgeWeight(e, !aToB).isFinite()
         val backwardOk = weighting.edgeWeight(e, aToB).isFinite()
-        return (angle(bearing, heading) < HEADING_SNAP_TOLERANCE && forwardOk) || (angle((bearing + 180.0) % 360.0, heading) < HEADING_SNAP_TOLERANCE && backwardOk)
+        return (angle(bearing, heading) < tolerance && forwardOk) || (angle((bearing + 180.0) % 360.0, heading) < tolerance && backwardOk)
     }
 
     /** Gli archi della piccola rete isolata di [edge], o null quando l'arco è nella rete principale. */
@@ -227,6 +236,18 @@ class Router(
         /** GraphHopper `HeadingEdgeFilter`: entro 30° e 20 m. */
         const val HEADING_SNAP_TOLERANCE = 30.0
         const val HEADING_SNAP_DISTANCE = 20.0
+        /**
+         * NavMaster `start_heading: "strict"` (il ricalcolo del camion uscito dal percorso): partire
+         * nel verso opposto alla direzione di marcia costa un'ora invece dei 300 s di ORS. Resta una
+         * penalità, non un divieto: da un vicolo cieco si torna indietro.
+         */
+        const val STRICT_HEADING_PENALTY = 3600.0
+        /** `start_heading: "strict"`: la strada nella direzione di marcia si cerca entro 40 m (ORS: 20). */
+        const val STRICT_HEADING_SNAP_DISTANCE = 40.0
+        /** `start_heading: "strict"`: la tolleranza dell'aggancio quando `bearings` non dà la sua (ORS: 30°, fissa). */
+        const val STRICT_HEADING_SNAP_TOLERANCE = 45.0
+        /** `start_heading: "strict"`: gli stati al più della ricerca in avanti che ripara una partenza all'indietro ([repairForward]). */
+        const val REPAIR_MAX_SETTLED = 30_000
         /** Piccole reti isolate scartate in un aggancio entro i 400 m di ORS ([WIDE_SNAP_RADIUS]) e oltre. */
         const val SNAP_ATTEMPTS = 8
         const val WIDE_SNAP_ATTEMPTS = 24
@@ -246,21 +267,33 @@ class Router(
      * [light]: gli archi interni senza geometria né nome (un candidato da valutare; [materialize]
      * li completa). [relaxRetry] false: con `continue_straight` senza percorso nel verso d'arrivo
      * nessun secondo tentativo col verso opposto penalizzato (i candidati delle varianti).
+     *
+     * [strictStart]: NavMaster `start_heading: "strict"` (solo il primo tratto di una richiesta, con
+     * [fromHeading]): partire contro la direzione di marcia costa [STRICT_HEADING_PENALTY] invece di
+     * [HEADING_PENALTY], anche quando [from] è una torre (lì ORS ignora la direzione: qui la ricerca
+     * parte lungo gli archi della torre, penalizzati quelli che vanno contro, vedi [towerStart]).
+     * Falso: esattamente ORS. [toHeading] resta sempre come ORS.
      */
     fun route(from: Snap, to: Snap, arrival: PathEdge? = null, fromHeading: Double = Double.NaN, toHeading: Double = Double.NaN,
               maxWeight: Double = Double.POSITIVE_INFINITY, exact: Boolean = true, relaxDirection: Boolean = false,
-              light: Boolean = false, relaxRetry: Boolean = true): RoutePath {
+              light: Boolean = false, relaxRetry: Boolean = true, strictStart: Boolean = false): RoutePath {
         var discarded: String? = null
         if (quick != null && quickAccepts != null) {
-            val p = try { quick.route(from, to, arrival, fromHeading, toHeading, maxWeight, relaxDirection = relaxDirection, light = light, relaxRetry = relaxRetry) } catch (e: RouteNotFoundException) { null }
+            val p = try { quick.route(from, to, arrival, fromHeading, toHeading, maxWeight, relaxDirection = relaxDirection, light = light, relaxRetry = relaxRetry, strictStart = strictStart) } catch (e: RouteNotFoundException) { null }
             lastAlgorithm = "rapida ${quick.algorithm}"; lastSearch = quick.lastSearch
             if (p != null && (!exact || p.edges.all { e -> it.setEdge(e.edge, e.baseNode); quickAccepts.accept(it) })) return p
             // no path even without the filter (or none under the limit): none with it either
             if (p == null) throw RouteNotFoundException("Nessun percorso trovato fra i punti richiesti")
             discarded = "rapida ${quick.algorithm} scartata: ${quick.lastSearch}"
         }
-        var fromParts = splitEdge(from, asTarget = false).map { penalised(it, from, fromHeading, asTarget = false) }
-        val toParts = splitEdge(to, asTarget = true).map { penalised(it, to, toHeading, asTarget = true) }
+        val strict = strictStart && !fromHeading.isNaN()
+        val startPenalty = if (strict) STRICT_HEADING_PENALTY else HEADING_PENALTY
+        // start_heading strict su una torre: si parte lungo i suoi archi, quelli contro la direzione penalizzati
+        // (non quando anche l'arrivo è quella torre: il percorso vuoto)
+        val towerParts = if (strict && from.position == SnapPosition.TOWER && !(to.position == SnapPosition.TOWER && to.closestNode == from.closestNode))
+            towerStart(from, fromHeading) else emptyList()
+        var fromParts = towerParts.ifEmpty { splitEdge(from, asTarget = false).map { penalised(it, from, fromHeading, asTarget = false, startPenalty) } }
+        val toParts = splitEdge(to, asTarget = true).map { penalised(it, to, toHeading, asTarget = true, HEADING_PENALTY) }
         var best: RoutePath? = null
         // continue_straight: si riparte nel verso d'arrivo; se così non c'è percorso (un vicolo cieco),
         // [relaxDirection]: il verso opposto paga la penalità di direzione (300 s), come il pass_through
@@ -274,28 +307,51 @@ class Router(
         }
 
         // caso speciale: stesso arco, tratto diretto fra i due punti
-        if (from.edge == to.edge && from.position != SnapPosition.TOWER || (from.edge == to.edge && to.position != SnapPosition.TOWER)) {
+        if (towerParts.isNotEmpty()) {
+            // dalla torre direttamente al punto d'arrivo su uno dei suoi archi
+            if (to.position != SnapPosition.TOWER) best = towerDirect(from, to, fromHeading, toHeading)
+        } else if (from.edge == to.edge && from.position != SnapPosition.TOWER || (from.edge == to.edge && to.position != SnapPosition.TOWER)) {
             best = sameEdgeRoute(from, to)
             // la direzione chiesta (ORS bearings) vale anche per il tratto diretto sullo stesso arco
             if (best != null && best.edges.isNotEmpty() && (!fromHeading.isNaN() || !toHeading.isNaN())) {
                 val dir = travelBearing(from, !best.edges[0].reverse)
-                val bad = (!fromHeading.isNaN() && angle(dir, fromHeading) > HEADING_TOLERANCE) || (!toHeading.isNaN() && angle(dir, toHeading) > HEADING_TOLERANCE)
-                if (bad) best = RoutePath(best.edges, best.distance, best.millis, best.weight + HEADING_PENALTY)
+                val fromBad = !fromHeading.isNaN() && angle(dir, fromHeading) > HEADING_TOLERANCE
+                val toBad = !toHeading.isNaN() && angle(dir, toHeading) > HEADING_TOLERANCE
+                // una penalità sola, come ORS; quella forte se è la partenza ad andare contro (strict)
+                val penalty = if (fromBad) startPenalty else if (toBad) HEADING_PENALTY else 0.0
+                if (penalty > 0.0) best = RoutePath(best.edges, best.distance, best.millis, best.weight + penalty)
             }
             // continue_straight: il tratto diretto nel verso opposto a quello d'arrivo non vale (o paga la penalità)
             if (keepDirection && best != null && best.edges.isNotEmpty() && best.edges[0].reverse != arrival!!.reverse)
                 best = if (relaxDirection) RoutePath(best.edges, best.distance, best.millis, best.weight + HEADING_PENALTY) else null
         }
 
-        val sp = search(fromParts, toParts, maxWeight)
+        // strict col core: niente inversioni nemmeno negli shortcut della fase 1 (vedi CoreDijkstra.phase1NoUturns);
+        // se così nessun percorso, la ricerca di sempre
+        var found = search(fromParts, toParts, maxWeight, noUturns = strict)
+        if (found == null && best == null && strict && core != null) found = search(fromParts, toParts, maxWeight)
+        // dagli archi della torre nessun percorso (solo vicoli ciechi senza inversione): come ORS, dalla torre
+        if (found == null && best == null && towerParts.isNotEmpty()) {
+            fromParts = splitEdge(from, asTarget = false)
+            found = search(fromParts, toParts, maxWeight)
+        }
+        val sp = found
         lastAlgorithm = algorithm; lastSearch = if (discarded != null) "$lastStats; $discarded" else lastStats
         if (sp != null) {
             val startPart = fromParts.first { it.node == sp.startNode }
             val endPart = toParts.first { it.node == sp.endNode }
             val candidate = assemble(sp, startPart, endPart, light)
             if (best == null || candidate.weight < best.weight) best = candidate
+            // strict edge-based: si parte contro la direzione (penalità pagata), ma magari in avanti si torna sul
+            // percorso con un giro che ripassa da un nodo (dopo una rotatoria, attorno a un isolato), che il core non
+            // rappresenta: la riparazione locale lo cerca. Parti nuove: [assemble] gira sul posto le loro geometrie
+            if (strict && turnCosts != null && startPart.penalised && best === candidate) {
+                val freshFrom = if (towerParts.isNotEmpty()) towerStart(from, fromHeading) else splitEdge(from, asTarget = false).map { penalised(it, from, fromHeading, asTarget = false, startPenalty) }
+                val freshEnd = splitEdge(to, asTarget = true).map { penalised(it, to, toHeading, asTarget = true, HEADING_PENALTY) }.first { it.node == endPart.node }
+                repairForward(sp, startPart.weight, freshFrom.filter { !it.penalised }, freshEnd, light)?.let { if (it.weight < candidate.weight) best = it }
+            }
         }
-        if (best == null && keepDirection && !relaxDirection && relaxRetry) return route(from, to, arrival, fromHeading, toHeading, maxWeight, exact, relaxDirection = true, light = light)
+        if (best == null && keepDirection && !relaxDirection && relaxRetry) return route(from, to, arrival, fromHeading, toHeading, maxWeight, exact, relaxDirection = true, light = light, strictStart = strictStart)
         return best ?: throw RouteNotFoundException("Nessun percorso trovato fra i punti richiesti")
     }
 
@@ -339,8 +395,9 @@ class Router(
      * ricerche edge-based ricevono anche l'arco agganciato: la prima svolta (dal tratto agganciato
      * al primo arco) e l'ultima (dall'ultimo arco al tratto agganciato) rispettano divieti e
      * inversioni, come il tratto virtuale di GraphHopper (`QueryGraphWeighting.calcTurnWeight`).
+     * [noUturns]: col core, `CoreDijkstra.phase1NoUturns` (solo `start_heading: "strict"`).
      */
-    private fun search(sources: List<EdgePart>, targets: List<EdgePart>, maxWeight: Double): SearchPath? = if (ch != null) {
+    private fun search(sources: List<EdgePart>, targets: List<EdgePart>, maxWeight: Double, noUturns: Boolean = false): SearchPath? = if (ch != null) {
         val algo = DijkstraBidirectionCH(ch, weighting, cancel = cancel)
         if (maxWeight.isFinite()) algo.bestWeight = maxWeight
         for (p in sources) algo.addSource(p.node, p.weight)
@@ -349,7 +406,7 @@ class Router(
         lastStats = "${algo.visitedNodes} nodi"
         if (found) algo.extractPath() else null
     } else if (core != null) {
-        val algo = CoreDijkstra(core, weighting, filter, turnCosts, landmarks, cancel)
+        val algo = CoreDijkstra(core, weighting, filter, turnCosts, landmarks, cancel, phase1NoUturns = noUturns)
         if (maxWeight.isFinite()) algo.bestWeight = maxWeight
         for (p in sources) algo.addSource(p.node, p.weight, p.snapEdge)
         for (p in targets) algo.addTarget(p.node, p.weight, p.snapEdge)
@@ -434,15 +491,146 @@ class Router(
      * ORS `bearings` (GraphHopper `heading`): un tratto iniziale che parte (o finale che arriva) in
      * una direzione diversa di oltre [HEADING_TOLERANCE] gradi da quella chiesta costa
      * [HEADING_PENALTY] in più (`heading_penalty`, 300 s): si parte nel verso del mezzo, salvo non
-     * ci sia altra via.
+     * ci sia altra via. [penalty]: [STRICT_HEADING_PENALTY] per la partenza con `start_heading: "strict"`.
      */
-    private fun penalised(p: EdgePart, s: Snap, heading: Double, asTarget: Boolean): EdgePart {
+    private fun penalised(p: EdgePart, s: Snap, heading: Double, asTarget: Boolean, penalty: Double): EdgePart {
         if (heading.isNaN() || s.position == SnapPosition.TOWER) return p
         // la direzione di marcia sul tratto: verso B (A→B) se la torre è B, verso A altrimenti; un
         // arrivo percorre il tratto dalla torre verso il punto (il verso opposto)
         val towardB = (p.node == graph.nodeB(s.edge)) != asTarget
         val dir = travelBearing(s, towardB)
-        return if (angle(dir, heading) > HEADING_TOLERANCE) EdgePart(p.node, p.weight + HEADING_PENALTY, p.distance, p.millis, p.geometry, p.edge, p.reverse, p.snapEdge) else p
+        return if (angle(dir, heading) > HEADING_TOLERANCE) EdgePart(p.node, p.weight + penalty, p.distance, p.millis, p.geometry, p.edge, p.reverse, p.snapEdge, penalised = true) else p
+    }
+
+    /**
+     * `start_heading: "strict"` con la partenza [from] esattamente su una torre: le parti di partenza
+     * sono gli archi che lasciano la torre (interi, fino al nodo all'altro capo, con l'arco come arco
+     * agganciato per la prima svolta), quelli la cui direzione iniziale differisce da [heading] di
+     * oltre [HEADING_TOLERANCE] gradi con [STRICT_HEADING_PENALTY] in più. Gli archi che il mezzo non
+     * può percorrere dalla torre (o che il filtro del router esclude, come fa la ricerca) non ci sono;
+     * per nodo d'arrivo il più leggero. Vuota se nessun arco esce: allora si parte dalla torre come ORS.
+     */
+    private fun towerStart(from: Snap, heading: Double): List<EdgePart> {
+        val t = from.closestNode
+        val e = graph.createEdgeIterator().setBaseNode(t)
+        val byNode = LinkedHashMap<Int, EdgePart>()
+        while (e.next()) {
+            if (!filter.accept(e)) continue
+            val w = weighting.edgeWeight(e, false)
+            if (w.isInfinite()) continue
+            val pen = if (angle(leavingBearing(e.fetchWayGeometry(FetchMode.ALL)), heading) > HEADING_TOLERANCE) STRICT_HEADING_PENALTY else 0.0
+            // la geometria A→B: [assemble] la gira quando la parte va verso A (reverse)
+            val part = EdgePart(e.adjNode, w + pen, e.distance, timeWeighting.edgeMillis(e, false), graph.fetchWayGeometry(e.edge, reverse = false, FetchMode.ALL), e.edge, e.reverse, e.edge, penalised = pen > 0.0)
+            val old = byNode[part.node]
+            if (old == null || part.weight < old.weight) byNode[part.node] = part
+        }
+        return byNode.values.toList()
+    }
+
+    /** La direzione (gradi) con cui si lascia il primo punto di [geo]: verso il primo punto ad almeno 5 m (un primo segmento cortissimo non conta). */
+    private fun leavingBearing(geo: PointList): Double {
+        if (geo.size < 2) return 0.0
+        var j = 1
+        while (j < geo.size - 1 && DistanceCalc.haversine(geo.lat(0), geo.lon(0), geo.lat(j), geo.lon(j)) < 5.0) j++
+        return DistanceCalc.bearing(geo.lat(0), geo.lon(0), geo.lat(j), geo.lon(j))
+    }
+
+    /**
+     * `start_heading: "strict"` dalla torre [from] al punto [to] a metà di un arco della torre: il
+     * tratto diretto su quell'arco (null se l'arco non tocca la torre o non si percorre in quel verso),
+     * con [STRICT_HEADING_PENALTY] se parte contro [fromHeading] (altrimenti, come ORS, [HEADING_PENALTY]
+     * se va contro [toHeading]).
+     */
+    private fun towerDirect(from: Snap, to: Snap, fromHeading: Double, toHeading: Double): RoutePath? {
+        val t = from.closestNode
+        val a = graph.nodeA(to.edge); val b = graph.nodeB(to.edge)
+        if (t != a && t != b) return null
+        val size = graph.fetchWayGeometry(to.edge, reverse = false, FetchMode.ALL).size
+        // la torre come aggancio sull'arco di [to]: sul primo segmento da A, sull'ultimo da B
+        val s = Snap(from.queryLat, from.queryLon).also {
+            it.edge = to.edge; it.closestNode = t; it.position = SnapPosition.TOWER
+            it.wayIndex = if (t == a) 0 else maxOf(0, size - 2)
+            it.snappedLat = graph.lat(t); it.snappedLon = graph.lon(t); it.distance = from.distance
+        }
+        val p = sameEdgeRoute(s, to) ?: return null
+        if (p.edges.isEmpty()) return p
+        val dir = leavingBearing(p.edges[0].geometry)
+        val penalty = if (angle(dir, fromHeading) > HEADING_TOLERANCE) STRICT_HEADING_PENALTY
+            else if (!toHeading.isNaN() && angle(dir, toHeading) > HEADING_TOLERANCE) HEADING_PENALTY else 0.0
+        return if (penalty > 0.0) RoutePath(p.edges, p.distance, p.millis, p.weight + penalty) else p
+    }
+
+    /** Uno stato di [repairForward]: l'arco con cui si arriva in [node] (chiave d'arco e verso), il peso, da dove. */
+    private class RepairLabel(val key: Int, val node: Int, val edge: Int, val weight: Double, val parent: RepairLabel?, val part: EdgePart?)
+
+    /**
+     * `start_heading: "strict"` con la ricerca edge-based (inversioni vietate): il percorso trovato
+     * ([sp], con la parte di partenza di peso [startWeight] penalizzata e quella d'arrivo [end]) parte
+     * contro la direzione. Una ricerca in avanti, dalle parti nella direzione di marcia [forward], con
+     * le svolte della ricerca, cerca di rientrare in un nodo del percorso entro la sua prima ora (pesi,
+     * [STRICT_HEADING_PENALTY]) e di proseguire da lì. Trova i giri che ripassano da un nodo (fino alla
+     * rotatoria più avanti e indietro, attorno a un isolato fino alla strada di partenza) che il core
+     * non rappresenta (fuori dal core la CH è node-based). Il percorso così, o null se non ce n'è uno
+     * più leggero; al più [REPAIR_MAX_SETTLED] stati.
+     */
+    private fun repairForward(sp: SearchPath, startWeight: Double, forward: List<EdgePart>, end: EdgePart, light: Boolean): RoutePath? {
+        val tc = turnCosts ?: return null
+        if (forward.isEmpty()) return null
+        val n = sp.edges.size
+        val e = graph.createEdgeIterator()
+        // il peso del percorso fino al suo nodo k (parte di partenza compresa) e in tutto
+        val cum = DoubleArray(n + 1); cum[0] = startWeight
+        for (i in 0 until n) { e.setEdge(sp.edges[i], sp.nodes[i]); cum[i + 1] = cum[i] + weighting.edgeWeight(e, false) }
+        val total = cum[n] + end.weight
+        // dove si può rientrare: i nodi del percorso nella sua prima ora
+        val at = HashMap<Int, Int>()
+        var kMax = 0
+        for (k in 0..n) { if (cum[k] - startWeight > STRICT_HEADING_PENALTY) break; at.putIfAbsent(sp.nodes[k], k); kMax = k }
+        val minRest = total - cum[kMax]
+        fun key(edge: Int, node: Int) = (edge shl 1) or (if (node == graph.nodeB(edge)) 0 else 1)
+        val heap = java.util.PriorityQueue<RepairLabel>(compareBy { it.weight })
+        val bestAt = HashMap<Int, Double>()
+        val settled = HashSet<Int>()
+        for (p in forward) if (p.snapEdge >= 0) heap.add(RepairLabel(key(p.snapEdge, p.node), p.node, p.snapEdge, p.weight, null, p))
+        var best = total; var bestLabel: RepairLabel? = null; var bestK = -1
+        var count = 0
+        while (heap.isNotEmpty()) {
+            val l = heap.poll()
+            // nessun rientro può più battere il migliore
+            if (l.weight + minRest >= best || count >= REPAIR_MAX_SETTLED) break
+            if (!settled.add(l.key)) continue
+            if ((++count and 255) == 0) cancel.check()
+            at[l.node]?.let { k ->
+                val next = if (k < n) sp.edges[k] else end.snapEdge
+                if ((next < 0 || tc.turnWeight(l.edge, l.node, next).isFinite()) && l.weight + total - cum[k] < best - 1e-9) {
+                    best = l.weight + total - cum[k]; bestLabel = l; bestK = k
+                }
+            }
+            e.setBaseNode(l.node)
+            while (e.next()) {
+                if (!filter.accept(e)) continue
+                val w = weighting.edgeWeight(e, false)
+                if (w.isInfinite() || tc.turnWeight(l.edge, l.node, e.edge).isInfinite()) continue
+                val k2 = key(e.edge, e.adjNode)
+                if (k2 in settled) continue
+                val nw = l.weight + w
+                if (nw >= (bestAt[k2] ?: Double.POSITIVE_INFINITY)) continue
+                bestAt[k2] = nw
+                heap.add(RepairLabel(k2, e.adjNode, e.edge, nw, l, null))
+            }
+        }
+        val found = bestLabel ?: return null
+        // la catena dalla parte di partenza al nodo del percorso, poi il resto del percorso
+        val chain = ArrayList<RepairLabel>()
+        var c: RepairLabel? = found
+        while (c != null) { chain += c; c = c.parent }
+        chain.reverse()
+        val rest = n - bestK
+        val nodes = IntArray(chain.size + rest); val edges = IntArray(chain.size - 1 + rest)
+        for (i in chain.indices) nodes[i] = chain[i].node
+        for (i in 1 until chain.size) edges[i - 1] = chain[i].edge
+        for (j in 0 until rest) { nodes[chain.size + j] = sp.nodes[bestK + 1 + j]; edges[chain.size - 1 + j] = sp.edges[bestK + j] }
+        return assemble(SearchPath(nodes, edges, best), chain[0].part!!, end, light)
     }
 
     /** La direzione (gradi) del segmento dell'arco su cui sta [s], nel verso A→B ([towardB]) o B→A. */
@@ -461,7 +649,9 @@ class Router(
      * [snapEdge]: l'arco con cui il viaggio arriva alla torre (partenza) o ne riparte (arrivo), per
      * la svolta col primo o l'ultimo arco del percorso; -1 per un aggancio esatto su una torre.
      */
-    private class EdgePart(val node: Int, val weight: Double, val distance: Double, val millis: Long, val geometry: PointList, val edge: Int, val reverse: Boolean, val snapEdge: Int)
+    private class EdgePart(val node: Int, val weight: Double, val distance: Double, val millis: Long, val geometry: PointList, val edge: Int, val reverse: Boolean, val snapEdge: Int,
+                           /** Il peso ha la penalità di direzione (`bearings`) della partenza o dell'arrivo. */
+                           val penalised: Boolean = false)
 
     /**
      * Vero se da [s] si riparte in un verso solo, qualunque sia l'arrivo: [s] è una torre, oppure

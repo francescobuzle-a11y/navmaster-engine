@@ -112,15 +112,36 @@ class DirectionsRequest(
      * qualunque numero di punti ([NavAlternativesEngine]); null se non chieste. Non insieme ad `alternative_routes`.
      */
     val navAlternatives: NavAlternativesOptions? = null,
+    /**
+     * Estensione NavMaster `{"navmaster": {"start_heading": "strict"}}` (il ricalcolo dell'app quando
+     * il camion lascia il percorso): con la direzione del primo punto (`bearings[0]`) la partenza non
+     * fa invertire il mezzo. L'aggancio cerca la strada nella direzione di marcia entro
+     * [Router.STRICT_HEADING_SNAP_DISTANCE] m (o il raggio del punto, se minore) con la tolleranza
+     * di `bearings[0][1]` ([startBearingTolerance], altrimenti [Router.STRICT_HEADING_SNAP_TOLERANCE]);
+     * partire nel verso opposto costa [Router.STRICT_HEADING_PENALTY] invece dei 300 s di ORS, anche
+     * da una torre (dove ORS ignora la direzione). Resta una penalità: da un vicolo cieco si torna
+     * indietro. Solo la partenza: via e arrivo restano come ORS. Qualunque altro valore, o l'opzione
+     * assente, o nessuna direzione al primo punto: esattamente ORS.
+     */
+    val strictStartHeading: Boolean = false,
+    /** ORS `bearings[0][1]` (la deviazione ammessa, gradi), NaN se non data: la usa solo [strictStartHeading]. */
+    val startBearingTolerance: Double = Double.NaN,
 ) {
     /** Vero se al punto [i] si prosegue nel verso d'arrivo: `continue_straight`, o `pass_through` di quel punto. */
     fun passThroughAt(i: Int): Boolean = continueStraight || passThrough?.getOrNull(i) == true
+
+    /** Vero se la partenza segue [strictStartHeading]: l'opzione e una direzione al primo punto. */
+    val strictStart: Boolean get() = strictStartHeading && bearings?.getOrNull(0) != null
+
+    /** La tolleranza (gradi) dell'aggancio del punto [i] con [strictStartHeading] ([Router.snap]); NaN (come ORS) per gli altri punti o senza l'opzione. */
+    fun strictSnapTolerance(i: Int): Double = if (i != 0 || !strictStart) Double.NaN
+        else startBearingTolerance.takeIf { !it.isNaN() }?.coerceIn(0.0, 180.0) ?: Router.STRICT_HEADING_SNAP_TOLERANCE
 
     /** La stessa richiesta con o senza gli "evita" come penalità ([avoidPenalty]). */
     fun withAvoidPenalty(on: Boolean): DirectionsRequest = if (on == avoidPenalty) this else DirectionsRequest(
         profile, coordinates, preference, units, language, instructions, htmlFormat, geometry, maneuvers, avoidFeatures, vehicleType,
         vehicleParameters, avoidPolygons, maximumSpeed, continueStraight, navmasterRoads, alternatives, radiuses, id, attributes, extraInfo, echo, exactPoints,
-        bearings, on, passThrough, navAlternatives)
+        bearings, on, passThrough, navAlternatives, strictStartHeading, startBearingTolerance)
 
     /** La stessa richiesta senza `navmaster.alternatives`: quella del percorso migliore. */
     fun withoutNavAlternatives(): DirectionsRequest = withNavAlternatives(null)
@@ -129,17 +150,23 @@ class DirectionsRequest(
     internal fun withNavAlternatives(opt: NavAlternativesOptions?): DirectionsRequest = if (navAlternatives === opt) this else DirectionsRequest(
         profile, coordinates, preference, units, language, instructions, htmlFormat, geometry, maneuvers, avoidFeatures, vehicleType,
         vehicleParameters, avoidPolygons, maximumSpeed, continueStraight, navmasterRoads, alternatives, radiuses, id, attributes, extraInfo, echo, exactPoints,
-        bearings, avoidPenalty, passThrough, opt)
+        bearings, avoidPenalty, passThrough, opt, strictStartHeading, startBearingTolerance)
 
     /**
      * La stessa richiesta su altri punti (un tratto di un viaggio tra Paesi), senza alternative (né varianti);
-     * [pointPassThrough]: il `pass_through` dei nuovi punti (null: nessuno).
+     * [pointPassThrough]: il `pass_through` dei nuovi punti (null: nessuno). [strictStartHeading] resta
+     * solo se il primo dei nuovi punti è la partenza di questa richiesta, con la stessa direzione (il
+     * primo pezzo del viaggio); un pezzo che parte da un valico o da una via parte come ORS.
      */
     fun withPoints(points: List<Pair<Double, Double>>, pointRadiuses: DoubleArray?, exact: BooleanArray? = null, pointBearings: List<Double?>? = null,
-                   pointPassThrough: BooleanArray? = null): DirectionsRequest = DirectionsRequest(
-        profile, points, preference, units, language, instructions, htmlFormat, geometry, maneuvers, avoidFeatures, vehicleType,
-        vehicleParameters, avoidPolygons, maximumSpeed, continueStraight, navmasterRoads, null, pointRadiuses, id, attributes, extraInfo, echo, exact,
-        pointBearings?.takeIf { b -> b.any { it != null } }, avoidPenalty, pointPassThrough?.takeIf { p -> p.any { it } })
+                   pointPassThrough: BooleanArray? = null): DirectionsRequest {
+        val keepStrict = strictStart && points.firstOrNull() == coordinates[0] && pointBearings?.getOrNull(0) == bearings?.getOrNull(0)
+        return DirectionsRequest(
+            profile, points, preference, units, language, instructions, htmlFormat, geometry, maneuvers, avoidFeatures, vehicleType,
+            vehicleParameters, avoidPolygons, maximumSpeed, continueStraight, navmasterRoads, null, pointRadiuses, id, attributes, extraInfo, echo, exact,
+            pointBearings?.takeIf { b -> b.any { it != null } }, avoidPenalty, pointPassThrough?.takeIf { p -> p.any { it } },
+            strictStartHeading = keepStrict, startBearingTolerance = if (keepStrict) startBearingTolerance else Double.NaN)
+    }
 
     companion object {
         /**
@@ -229,6 +256,11 @@ class DirectionsRequest(
             val navAlternatives = (body["navmaster"] as? Map<*, *>)?.get("alternatives")?.let { NavAlternativesOptions.fromJson(it) }
             if (navAlternatives != null && body["alternative_routes"] != null) throw ApiException(400, RoutingErrorCodes.INCOMPATIBLE_PARAMETERS, "Parameters 'alternative_routes' and 'navmaster.alternatives' cannot be used together.")
             if (maximumSpeed < MAXIMUM_SPEED_LOWER_BOUND) throw ApiException(400, RoutingErrorCodes.INVALID_PARAMETER_VALUE, "Parameter 'maximum_speed' must be at least ${MAXIMUM_SPEED_LOWER_BOUND.toInt()} km/h.")
+            // NavMaster `start_heading`: "strict" la partenza nella direzione di marcia; altro valore o assente: come ORS
+            val strictStartHeading = (body["navmaster"] as? Map<*, *>)?.get("start_heading") == "strict"
+            // la deviazione di bearings[0] (ORS la ignora qui come prima: conta solo per start_heading strict)
+            val startBearingTolerance = if (!strictStartHeading) Double.NaN
+                else (((body["bearings"] as? List<*>)?.getOrNull(0) as? List<*>)?.getOrNull(1) as? Number)?.toDouble() ?: Double.NaN
             return DirectionsRequest(
                 profile, coordinates, preference, units, body["language"]?.toString() ?: "en",
                 instructions = body["instructions"] as? Boolean ?: true, htmlFormat = htmlFormat,
@@ -245,6 +277,7 @@ class DirectionsRequest(
                 },
                 radiuses = radiuses, id = body["id"]?.toString(), attributes = attributes, extraInfo = extraInfo, echo = body,
                 bearings = bearings, passThrough = passThrough, navAlternatives = navAlternatives,
+                strictStartHeading = strictStartHeading, startBearingTolerance = startBearingTolerance,
             )
         }
 
@@ -349,14 +382,14 @@ class DirectionsService(private val graphs: RoutingGraph, private val limits: Di
         val radius = minOf(request.radiuses?.getOrNull(i)?.takeIf { it > 0 } ?: limits.maximumSnappingRadius, limits.maximumSnappingRadius)
         val heading = request.bearings?.getOrNull(i) ?: Double.NaN
         val freeOptions = o.copy(avoidFeatures = 0, avoidPenalty = 0.0)
-        val free = try { snap(graphs.router(freeOptions), freeOptions, i, lat, lon, radius, true, heading) } catch (e: Exception) { return false }
+        val free = try { snap(graphs.router(freeOptions), freeOptions, i, lat, lon, radius, true, heading, strictTolerance = request.strictSnapTolerance(i)) } catch (e: Exception) { return false }
         val name = try { graphs.encoderName(request.profile) } catch (e: IllegalArgumentException) { return false }
         val pe = graphs.encoding.profile(name)
         val avoid = AvoidFeaturesEdgeFilter(graphs.encoding.shared, request.avoidFeatures, pe.profile.category, name == "heavyvehicle")
         val it = graphs.graph.createEdgeIterator().setEdge(free.edge, graphs.graph.nodeA(free.edge))
         if (avoid.accept(it)) return false
         val bannedOptions = o.copy(avoidPenalty = 0.0)
-        val banned = try { snap(graphs.router(bannedOptions), bannedOptions, i, lat, lon, radius, true, heading) } catch (e: Exception) { return true }
+        val banned = try { snap(graphs.router(bannedOptions), bannedOptions, i, lat, lon, radius, true, heading, strictTolerance = request.strictSnapTolerance(i)) } catch (e: Exception) { return true }
         return banned.distance > free.distance + AVOIDED_ROAD_MARGIN
     }
 
@@ -556,9 +589,11 @@ class DirectionsService(private val graphs: RoutingGraph, private val limits: Di
      * router ([RoutingGraph.routerKey]), stessa coordinata, raggio, controllo delle reti isolate e
      * direzione. [i]: l'indice del punto, per il messaggio di [PointNotFoundException] (mai in cache).
      */
-    fun snap(router: Router, options: RouteOptions, i: Int, lat: Double, lon: Double, radius: Double, checkNetwork: Boolean, heading: Double, useCache: Boolean = true): Snap =
-        if (!useCache) router.snap(lat, lon, radius, i, checkNetwork, heading)
-        else snapCache.get(SnapCacheKey(graphs.routerKey(options), lat.toBits(), lon.toBits(), radius, checkNetwork, heading.toBits())) { router.snap(lat, lon, radius, i, checkNetwork, heading) }
+    fun snap(router: Router, options: RouteOptions, i: Int, lat: Double, lon: Double, radius: Double, checkNetwork: Boolean, heading: Double, useCache: Boolean = true,
+             strictTolerance: Double = Double.NaN): Snap =
+        if (!useCache) router.snap(lat, lon, radius, i, checkNetwork, heading, strictTolerance)
+        else snapCache.get(SnapCacheKey(graphs.routerKey(options), lat.toBits(), lon.toBits(), radius, checkNetwork, heading.toBits(), strictTolerance.toBits())) {
+            router.snap(lat, lon, radius, i, checkNetwork, heading, strictTolerance) }
 
     /** Il risultato di una voce di [inParallel] finita con un errore (da lanciare nell'ordine delle voci). */
     private class Failure(val e: RuntimeException)
@@ -660,14 +695,15 @@ class DirectionsService(private val graphs: RoutingGraph, private val limits: Di
         val key = if (rc.useCache) graphs.routerKey(opts) else null
         fun radius(i: Int) = request.radiuses?.get(i)?.takeIf { it > 0 } ?: limits.maximumSnappingRadius
         fun cacheKey(k: RouteOptions, i: Int) = SnapCacheKey(k, request.coordinates[i].first.toBits(), request.coordinates[i].second.toBits(), radius(i),
-            request.exactPoints?.getOrNull(i) != true, (request.bearings?.getOrNull(i) ?: Double.NaN).toBits())
+            request.exactPoints?.getOrNull(i) != true, (request.bearings?.getOrNull(i) ?: Double.NaN).toBits(), request.strictSnapTolerance(i).toBits())
         val out = AtomicReferenceArray<Any?>(n)
         val todo = ArrayList<Int>()
         for (i in 0 until n) { val s = key?.let { snapCache.peek(cacheKey(it, i)) }; if (s != null) out.set(i, s) else todo += i }
         inParallel(todo, out, router, help, if (todo.size >= 2) help?.slot() else null, rc) { r, i ->
             val (lat, lon) = request.coordinates[i]
             try {
-                val s = r.snap(lat, lon, radius(i), i, checkNetwork = request.exactPoints?.getOrNull(i) != true, heading = request.bearings?.getOrNull(i) ?: Double.NaN)
+                val s = r.snap(lat, lon, radius(i), i, checkNetwork = request.exactPoints?.getOrNull(i) != true, heading = request.bearings?.getOrNull(i) ?: Double.NaN,
+                    strictTolerance = request.strictSnapTolerance(i))
                 if (key != null) snapCache.get(cacheKey(key, i)) { s } else s
             } catch (e: PointNotFoundException) {
                 throw ApiException(404, RoutingErrorCodes.POINT_NOT_FOUND, "Could not find routable point within a radius of ${radius(i).toLong()} meters of specified coordinate ${e.pointIndex}: %.7f %.7f.".format(lon, lat))
@@ -699,7 +735,9 @@ class DirectionsService(private val graphs: RoutingGraph, private val limits: Di
         // ORS `bearings`: la direzione di partenza dal punto i e d'arrivo all'ultimo
         fun fromHeading(i: Int) = request.bearings?.getOrNull(i) ?: Double.NaN
         fun toHeading(i: Int) = if (i == m - 1) request.bearings?.getOrNull(i + 1) ?: Double.NaN else Double.NaN
-        fun legKey(i: Int, arrival: Int) = LegKey(key!!, sk[i], sk[i + 1], arrival, fromHeading(i).toBits(), toHeading(i).toBits())
+        // NavMaster `start_heading: "strict"`: solo il primo tratto
+        fun strictStart(i: Int) = i == 0 && request.strictStart
+        fun legKey(i: Int, arrival: Int) = LegKey(key!!, sk[i], sk[i + 1], arrival, fromHeading(i).toBits(), toHeading(i).toBits(), strictStart(i))
         // continue_straight / pass_through a metà arco percorribile nei due versi: il tratto i prosegue nel verso d'arrivo del tratto i−1
         val dependent = BooleanArray(m) { i -> i > 0 && request.passThroughAt(i) && !router.directionFree(snaps[i]) }
         val legs = AtomicReferenceArray<Any?>(m)
@@ -710,7 +748,7 @@ class DirectionsService(private val graphs: RoutingGraph, private val limits: Di
         fun search(r: Router, i: Int, arrival: PathEdge?, source: LegStats.Source): Leg {
             rc.cancel.check()
             val t0 = System.nanoTime()
-            val leg = try { r.route(snaps[i], snaps[i + 1], arrival, fromHeading(i), toHeading(i)) } catch (e: RouteNotFoundException) {
+            val leg = try { r.route(snaps[i], snaps[i + 1], arrival, fromHeading(i), toHeading(i), strictStart = strictStart(i)) } catch (e: RouteNotFoundException) {
                 throw ApiException(404, RoutingErrorCodes.ROUTE_NOT_FOUND, "Unable to find a route between points $i (%.7f %.7f) and ${i + 1} (%.7f %.7f).".format(
                     request.coordinates[i].second, request.coordinates[i].first, request.coordinates[i + 1].second, request.coordinates[i + 1].first))
             }

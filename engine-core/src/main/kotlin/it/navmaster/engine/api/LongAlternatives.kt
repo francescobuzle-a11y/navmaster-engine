@@ -75,6 +75,7 @@ class LongAlternatives(
                 radiuses = radiuses,
                 id = request.id, attributes = request.attributes, extraInfo = request.extraInfo, echo = request.echo,
                 exactPoints = null, bearings = bearings.takeIf { b -> b.any { it != null } }, avoidPenalty = request.avoidPenalty,
+                strictStartHeading = request.strictStartHeading, startBearingTolerance = request.startBearingTolerance,
             )
             val t0 = System.currentTimeMillis()
             val fc = try { route(viaRequest, listOf(pointGraph.getOrNull(0), null, pointGraph.getOrNull(1))) } catch (e: ApiException) {

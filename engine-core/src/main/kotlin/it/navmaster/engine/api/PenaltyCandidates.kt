@@ -308,7 +308,8 @@ internal class PenaltyCandidates(private val service: DirectionsService, private
             val fromHeading = request.bearings?.getOrNull(j) ?: Double.NaN
             val toHeading = if (j == m - 1) request.bearings?.getOrNull(j + 1) ?: Double.NaN else Double.NaN
             val p = try {
-                router.route(snaps[j], snaps[j + 1], arrival, fromHeading, toHeading, maxWeight = cap, light = true, relaxRetry = bestTurnsBack[j])
+                router.route(snaps[j], snaps[j + 1], arrival, fromHeading, toHeading, maxWeight = cap, light = true, relaxRetry = bestTurnsBack[j],
+                    strictStart = j == 0 && request.strictStart)
             } catch (e: RouteNotFoundException) {
                 stats += LegStats(j, LegStats.Source.PENALIZED, (System.nanoTime() - tl) / 1_000_000, router.lastAlgorithm, router.lastSearch, 0, 0.0, Thread.currentThread().name)
                 return RunResult(c, null, line(" → nessun percorso entro il tetto nel tratto $j"), stats)
