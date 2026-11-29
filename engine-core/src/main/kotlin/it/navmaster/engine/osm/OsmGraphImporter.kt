@@ -177,6 +177,8 @@ class OsmGraphImporter(
     private val transitKm = DoubleArray(it.navmaster.engine.profile.RoadClass.entries.size)
     private val noOvertakeKm = DoubleArray(it.navmaster.engine.profile.RoadClass.entries.size)
     private val noOvertakeCondKm = DoubleArray(it.navmaster.engine.profile.RoadClass.entries.size)
+    /** A timed or weighted lorries' overtaking ban with a rule that forbids ("no @ …"), in the guidance's conditional string. */
+    private val TIMED_HGV_BAN = Regex("""overtaking:hgv(:forward|:backward)?:conditional=[^\x1e]*\bno\s*@""")
     private val controlNodes = LongIntHashMap()  // id OSM → codice di NodeDelays.classify
     /** Sensi d'arco (arco·2 + 0 avanti, + 1 indietro) con uno stop, una precedenza o un semaforo entro 30 m dal capo d'arrivo. */
     private val nearEnd = java.util.BitSet()
@@ -683,7 +685,7 @@ class OsmGraphImporter(
                 g.set(edge, ga, jA, jB, special?.toString(), sA, sB)
                 // only in a direction that can be driven; a timed ban only when one of its rules forbids
                 if ((ga.noOvertakingHgvFwd && ga.oneway != -1) || (ga.noOvertakingHgvBwd && ga.oneway != 1)) noOvertakeKm[attrs.roadClass.ordinal] += dist / 1000
-                else if (Regex("overtaking:hgv(:forward|:backward)?:conditional=[^\u001e]*\bno\s*@").containsMatchIn(ga.conditional)) noOvertakeCondKm[attrs.roadClass.ordinal] += dist / 1000
+                else if (TIMED_HGV_BAN.containsMatchIn(ga.conditional)) noOvertakeCondKm[attrs.roadClass.ordinal] += dist / 1000
             }
         }
     }
