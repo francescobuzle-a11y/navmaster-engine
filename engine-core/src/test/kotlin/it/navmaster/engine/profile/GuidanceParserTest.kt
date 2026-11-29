@@ -26,4 +26,24 @@ class GuidanceParserTest {
         assertEquals(3, g.adrTunnel)
         assertEquals("maxweight:conditional=7.5 @ (Mo-Fr 07:00-19:00)", g.conditional)
     }
+
+    @Test
+    fun noOvertakingPerDirection() {
+        fun p(vararg tags: Pair<String, String>, transit: Boolean = true) = GuidanceParser.parse(way(*tags), transitBans = transit)
+        // A22: both carriageways mapped as one-ways with overtaking:hgv=no
+        p("highway" to "motorway", "overtaking:hgv" to "no").let { assertTrue(it.noOvertakingHgvFwd); assertTrue(it.noOvertakingHgvBwd); assertFalse(it.noOvertakingFwd) }
+        // only in the way's direction
+        p("highway" to "primary", "overtaking:hgv:forward" to "no").let { assertTrue(it.noOvertakingHgvFwd); assertFalse(it.noOvertakingHgvBwd) }
+        // overtaking=forward: allowed only forward, so forbidden backward
+        p("highway" to "secondary", "overtaking" to "forward").let { assertFalse(it.noOvertakingFwd); assertTrue(it.noOvertakingBwd) }
+        // the direction tag wins over the plain one
+        p("highway" to "primary", "overtaking:hgv" to "no", "overtaking:hgv:backward" to "yes").let { assertTrue(it.noOvertakingHgvFwd); assertFalse(it.noOvertakingHgvBwd) }
+        // not on the ramps, not in the ORS graphs
+        assertFalse(p("highway" to "motorway_link", "overtaking" to "no").noOvertakingFwd)
+        assertFalse(p("highway" to "motorway", "overtaking:hgv" to "no", transit = false).noOvertakingHgvFwd)
+        // the timed ban stays in the conditional restrictions (NAVMASTER graphs only)
+        assertTrue(p("highway" to "motorway", "overtaking:hgv:conditional" to "no @ (05:00-22:00)").conditional.contains("overtaking:hgv:conditional=no @ (05:00-22:00)"))
+        assertFalse(p("highway" to "motorway", "overtaking:hgv:conditional" to "no @ (05:00-22:00)", transit = false).conditional.contains("overtaking"))
+    }
 }
+

@@ -56,6 +56,10 @@ class GuidanceStore private constructor(private var da: DataAccess, private val 
         if (g.bridge) f = f or F_BRIDGE
         if (g.oneway == 1) f = f or F_ONEWAY_FWD
         if (g.oneway == -1) f = f or F_ONEWAY_BWD
+        if (g.noOvertakingHgvFwd) f = f or F_NO_OVERTAKE_HGV_FWD
+        if (g.noOvertakingHgvBwd) f = f or F_NO_OVERTAKE_HGV_BWD
+        if (g.noOvertakingFwd) f = f or F_NO_OVERTAKE_FWD
+        if (g.noOvertakingBwd) f = f or F_NO_OVERTAKE_BWD
         da.setByte(p + 7, f.toByte())
         da.setInt(p + 8, names.put(g.ref))
         da.setInt(p + 12, names.put(g.turnLanesFwd)); da.setInt(p + 16, names.put(g.turnLanesBwd))
@@ -105,6 +109,10 @@ class GuidanceStore private constructor(private var da: DataAccess, private val 
     fun bridge(edge: Int): Boolean = has(edge) && u8(edge, 7) and F_BRIDGE != 0
     /** 1 = senso unico A→B, -1 = B→A, 0 = doppio senso (dal tag `oneway`, non dall'accesso del profilo). */
     fun oneway(edge: Int): Int = if (!has(edge)) 0 else u8(edge, 7).let { f -> if (f and F_ONEWAY_FWD != 0) 1 else if (f and F_ONEWAY_BWD != 0) -1 else 0 }
+    /** Sorpasso vietato ai mezzi pesanti percorrendo l'arco ([reverse]: da B ad A), senza condizioni (grafi NAVMASTER). */
+    fun noOvertakingHgv(edge: Int, reverse: Boolean): Boolean = has(edge) && u8(edge, 7) and (if (reverse) F_NO_OVERTAKE_HGV_BWD else F_NO_OVERTAKE_HGV_FWD) != 0
+    /** Sorpasso vietato a tutti percorrendo l'arco ([reverse]: da B ad A), senza condizioni (grafi NAVMASTER). */
+    fun noOvertaking(edge: Int, reverse: Boolean): Boolean = has(edge) && u8(edge, 7) and (if (reverse) F_NO_OVERTAKE_BWD else F_NO_OVERTAKE_FWD) != 0
     fun ref(edge: Int): String = if (!has(edge)) "" else str(edge, 8)
     /**
      * Il puntatore della stringa `ref` dell'arco (0 = nessuno), una lettura sola: per tenere in cache
@@ -237,6 +245,11 @@ class GuidanceStore private constructor(private var da: DataAccess, private val 
         private const val F_BRIDGE = 2
         private const val F_ONEWAY_FWD = 4
         private const val F_ONEWAY_BWD = 8
+        // i bit liberi del byte 7 (nel record corto: nessun cambio di formato; i grafi di prima li hanno a zero)
+        private const val F_NO_OVERTAKE_HGV_FWD = 16
+        private const val F_NO_OVERTAKE_HGV_BWD = 32
+        private const val F_NO_OVERTAKE_FWD = 64
+        private const val F_NO_OVERTAKE_BWD = 128
 
         /** Il deposito per l'import: record densi in un file di lavoro, resi radi da [flush]. */
         fun forImport(dir: GraphDirectory, names: StringStore): GuidanceStore = GuidanceStore(dir.create(IMPORT_FILE), names, dir)

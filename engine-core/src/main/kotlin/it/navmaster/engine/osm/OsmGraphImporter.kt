@@ -52,6 +52,9 @@ data class ImportStats(
     val hgvTransitEdges: Int = 0,
     /** Km di quegli archi per classe di strada (per vedere nel log della CI se finisce su autostrade o superstrade). */
     val hgvTransitKmByClass: Map<String, Double> = emptyMap(),
+    /** Km di strade col divieto di sorpasso per i mezzi pesanti (in almeno un verso) per classe: sempre, e solo a orario o a peso. */
+    val noOvertakingHgvKmByClass: Map<String, Double> = emptyMap(),
+    val noOvertakingHgvConditionalKmByClass: Map<String, Double> = emptyMap(),
     /** Salite, discese e curve del camion (modello NAVMASTER); null se il terreno non si è applicato. */
     val terrain: TerrainStats? = null,
     /**
@@ -172,6 +175,8 @@ class OsmGraphImporter(
     private val transitBans = nodeDelays && encoding.shared.hgvDestination != null
     private var transitEdges = 0
     private val transitKm = DoubleArray(it.navmaster.engine.profile.RoadClass.entries.size)
+    private val noOvertakeKm = DoubleArray(it.navmaster.engine.profile.RoadClass.entries.size)
+    private val noOvertakeCondKm = DoubleArray(it.navmaster.engine.profile.RoadClass.entries.size)
     private val controlNodes = LongIntHashMap()  // id OSM → codice di NodeDelays.classify
     /** Sensi d'arco (arco·2 + 0 avanti, + 1 indietro) con uno stop, una precedenza o un semaforo entro 30 m dal capo d'arrivo. */
     private val nearEnd = java.util.BitSet()
@@ -242,6 +247,8 @@ class OsmGraphImporter(
             hgvSlowSignedShare = if (signedKm > 0) slowSignedKm / signedKm else Double.NaN,
             hgvTransitEdges = transitEdges,
             hgvTransitKmByClass = it.navmaster.engine.profile.RoadClass.entries.filter { transitKm[it.ordinal] > 0 }.associate { it.osm to Math.round(transitKm[it.ordinal] * 10) / 10.0 },
+            noOvertakingHgvKmByClass = RoadClass.entries.filter { noOvertakeKm[it.ordinal] > 0 }.associate { it.osm to Math.round(noOvertakeKm[it.ordinal] * 10) / 10.0 },
+            noOvertakingHgvConditionalKmByClass = RoadClass.entries.filter { noOvertakeCondKm[it.ordinal] > 0 }.associate { it.osm to Math.round(noOvertakeCondKm[it.ordinal] * 10) / 10.0 },
             terrain = if (!terrainOn || hgvIndex < 0 || !terrainProfile[hgvIndex]) null else TerrainStats(
                 dem = options.dem != null, km = tKm / 1000, demCoverage = if (options.dem != null && tKm > 0) tDemKm / tKm else Double.NaN,
                 slopeKm = tSlopeKm, slopeLossMin = tSlopeLoss / 60, curves = tCurves, curveLossMin = tCurveLoss / 60,
@@ -672,7 +679,10 @@ class OsmGraphImporter(
                 val rs = relationSigns[way.id]
                 val sA = if (rs != null && segIds.size() == n) rs.firstOrNull { it.first == segIds.get(0) }?.second else null
                 val sB = if (rs != null && segIds.size() == n) rs.firstOrNull { it.first == segIds.get(n - 1) }?.second else null
-                g.set(edge, GuidanceParser.parse(way, transitBans), jA, jB, special?.toString(), sA, sB)
+                val ga = GuidanceParser.parse(way, transitBans)
+                g.set(edge, ga, jA, jB, special?.toString(), sA, sB)
+                if (ga.noOvertakingHgvFwd || ga.noOvertakingHgvBwd) noOvertakeKm[attrs.roadClass.ordinal] += dist / 1000
+                else if (ga.conditional.contains("overtaking:hgv")) noOvertakeCondKm[attrs.roadClass.ordinal] += dist / 1000
             }
         }
     }

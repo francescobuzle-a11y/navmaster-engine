@@ -192,6 +192,11 @@ private fun importGraph(args: List<String>) {
         if (stats.hgvTransitEdges > 0)
             println("archi vietati al transito dei camion: %,d (km per classe: %s)".format(stats.hgvTransitEdges,
                 stats.hgvTransitKmByClass.entries.joinToString(", ") { "%s %.1f".format(it.key, it.value) }))
+        // divieto di sorpasso per i camion (solo grafi NAVMASTER, solo per la guida): i km da confrontare con OSM (Overpass)
+        if (stats.noOvertakingHgvKmByClass.isNotEmpty() || stats.noOvertakingHgvConditionalKmByClass.isNotEmpty())
+            println("divieto di sorpasso camion, km per classe: sempre %s; a orario o peso %s".format(
+                stats.noOvertakingHgvKmByClass.entries.joinToString(", ") { "%s %.1f".format(it.key, it.value) },
+                stats.noOvertakingHgvConditionalKmByClass.entries.joinToString(", ") { "%s %.1f".format(it.key, it.value) }))
         if (dem != null && !stats.demUsed) println("terreno: il DEM non ha dato nessuna quota alle strade del camion (celle fuori dal riquadro?): grafo senza terrain/dem_source")
         stats.terrain?.let { t ->
             if (t.dem) println("terreno, DEM: %.1f %% dei km del camion coperti (%,.0f km per senso), %d celle aperte".format(100 * t.demCoverage, t.km, dem?.openedTiles ?: 0))

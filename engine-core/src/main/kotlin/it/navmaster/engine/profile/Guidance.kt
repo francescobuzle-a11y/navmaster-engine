@@ -34,6 +34,13 @@ class GuidanceAttributes(
      * dalla larghezza della carreggiata (`width`, che ORS usa come limite): solo allora è un divieto.
      */
     val widthSigned: Boolean = false,
+    /**
+     * Divieto di sorpasso per i mezzi pesanti (`overtaking:hgv`) e per tutti (`overtaking`) nei due
+     * versi della way: solo nei grafi del modello NAVMASTER, solo per la guida (il cartello nell'app),
+     * mai per il calcolo del percorso. Le versioni a orario o a peso restano in [conditional].
+     */
+    val noOvertakingHgvFwd: Boolean = false, val noOvertakingHgvBwd: Boolean = false,
+    val noOvertakingFwd: Boolean = false, val noOvertakingBwd: Boolean = false,
 ) {
     companion object {
         const val NO_LIMIT = 255
@@ -56,7 +63,10 @@ object GuidanceParser {
      * transito (modello NAVMASTER), così il file `guidance` dei grafi ORS resta quello di prima.
      */
     private val transitConditionalKeys = listOf("maxweightrating:conditional", "maxweightrating:forward:conditional", "maxweightrating:backward:conditional",
-        "maxweightrating:hgv:conditional", "maxweightrating:hgv:forward:conditional", "maxweightrating:hgv:backward:conditional")
+        "maxweightrating:hgv:conditional", "maxweightrating:hgv:forward:conditional", "maxweightrating:hgv:backward:conditional",
+        // il divieto di sorpasso a orario o a peso ("no @ (05:00-22:00)", "no @ (weight>7.5)"): l'app decide se vale ora per il mezzo
+        "overtaking:hgv:conditional", "overtaking:hgv:forward:conditional", "overtaking:hgv:backward:conditional",
+        "overtaking:conditional", "overtaking:forward:conditional", "overtaking:backward:conditional")
 
     /** @param transitBans grafo coi divieti di transito (modello NAVMASTER): anche le deroghe di `maxweightrating`. */
     fun parse(way: OsmWay, transitBans: Boolean = false): GuidanceAttributes {
@@ -68,7 +78,14 @@ object GuidanceParser {
         val turnBwd = way.tag("turn:lanes:backward") ?: (if (oneway == -1) plainTurn else "")
         val plainDest = way.tag("destination") ?: ""
         val plainDestRef = way.tag("destination:ref") ?: ""
+        // il divieto di sorpasso: non sulle rampe (in Italia centinaia di km di `overtaking=no` sulle
+        // rampe a una corsia, rumore per il conducente), solo nei grafi NAVMASTER
+        val overtake = transitBans && way.tag("highway")?.endsWith("_link") == false
         return GuidanceAttributes(
+            noOvertakingHgvFwd = overtake && noOvertaking(way, "overtaking:hgv", forward = true),
+            noOvertakingHgvBwd = overtake && noOvertaking(way, "overtaking:hgv", forward = false),
+            noOvertakingFwd = overtake && noOvertaking(way, "overtaking", forward = true),
+            noOvertakingBwd = overtake && noOvertaking(way, "overtaking", forward = false),
             maxSpeedFwd = speed(way.tag("maxspeed:forward") ?: way.tag("maxspeed")),
             maxSpeedBwd = speed(way.tag("maxspeed:backward") ?: way.tag("maxspeed")),
             maxSpeedHgvFwd = speed(way.tag("maxspeed:hgv:forward") ?: way.tag("maxspeed:hgv")),
@@ -91,6 +108,22 @@ object GuidanceParser {
             laneSignsBwd = laneSigns(way, "backward", oneway == -1),
             widthSigned = way.hasTag("maxwidth") || way.hasTag("maxwidth:physical"),
         )
+    }
+
+    /**
+     * Il sorpasso è vietato percorrendo la way nel verso [forward] secondo `key` (`overtaking` o
+     * `overtaking:hgv`): prima il tag del verso (`key:forward|backward`), poi quello semplice. I valori
+     * di `overtaking`: `no` (vietato), `forward` / `backward` (permesso solo in quel verso della way),
+     * `yes` / `both` (permesso). Le condizioni (`:conditional`) restano all'app.
+     */
+    fun noOvertaking(way: OsmWay, key: String, forward: Boolean): Boolean {
+        way.tag("$key:${if (forward) "forward" else "backward"}")?.let { return it.trim() == "no" }
+        return when (way.tag(key)?.trim()) {
+            "no" -> true
+            "forward" -> !forward
+            "backward" -> forward
+            else -> false
+        }
     }
 
     fun oneway(way: OsmWay): Int {

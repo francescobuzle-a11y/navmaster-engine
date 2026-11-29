@@ -78,15 +78,21 @@ class FormatFiveStorageTest {
             65 to GuidanceAttributes(widthSigned = true),
             70 to GuidanceAttributes(conditional = "hgv=no @ (Mo-Fr 07:00-19:00)"),
             100 to GuidanceAttributes(lanesFwd = 3, lanesBwd = 1, bridge = true, laneSignsFwd = "Bolzano|A22|blue"),
+            // the no-overtaking bits (free bits of byte 7, in the short record)
+            101 to GuidanceAttributes(oneway = -1, noOvertakingHgvFwd = true, noOvertakingBwd = true),
+            102 to GuidanceAttributes(noOvertakingHgvBwd = true, noOvertakingFwd = true, tunnel = true),
         )
         for ((e, a) in attrs) store.set(e, a, if (e == 2) "12|Verona" else null, null, if (e == 70) "toll_booth@1" else null, if (e == 100) "Trento" else null, null)
         fun dump(g: GuidanceStore): String = (0 until edges + 3).joinToString("\n") { e ->
             listOf(false, true).joinToString("|") { r ->
                 "${g.maxSpeed(e, r)},${g.maxSpeedHgv(e, r)},${g.lanes(e, r)},${g.lanesExplicit(e, r)},${g.turnLanes(e, r)},${g.destination(e, r)}," +
                     "${g.destinationRef(e, r)},${g.junctionAtStart(e, r)},${g.laneSigns(e, r)},${g.relationSign(e, r)}"
-            } + "|${g.lanesTotal(e)},${g.tunnel(e)},${g.bridge(e)},${g.oneway(e)},${g.ref(e)},${g.string(g.refPointer(e))},${g.specialNodes(e)},${g.conditional(e)},${g.adrTunnel(e)},${g.widthSigned(e)}"
+            } + "|${g.lanesTotal(e)},${g.tunnel(e)},${g.bridge(e)},${g.oneway(e)},${g.ref(e)},${g.string(g.refPointer(e))},${g.specialNodes(e)},${g.conditional(e)},${g.adrTunnel(e)},${g.widthSigned(e)}," +
+                "${g.noOvertakingHgv(e, false)},${g.noOvertakingHgv(e, true)},${g.noOvertaking(e, false)},${g.noOvertaking(e, true)}"
         }
         val dense = dump(store)
+        assertTrue(store.noOvertakingHgv(101, false) && !store.noOvertakingHgv(101, true) && store.noOvertaking(101, true) && store.oneway(101) == -1)
+        assertTrue(store.noOvertakingHgv(102, true) && store.noOvertaking(102, false) && store.tunnel(102))
         store.flush(edges)
         names.flush()
         assertEquals(dense, dump(store), "valori diversi dopo la conversione al formato rado")

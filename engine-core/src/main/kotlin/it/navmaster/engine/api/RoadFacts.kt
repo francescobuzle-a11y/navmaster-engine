@@ -106,6 +106,20 @@ class RoadFactsBuilder(private val graph: BaseGraph, private val encoding: Graph
         return out
     }
 
+    /**
+     * Le condizioni del divieto di sorpasso `key` (`overtaking` o `overtaking:hgv`) percorrendo l'arco
+     * nel verso dato: il valore di `key:forward|backward:conditional` del verso, altrimenti quello di
+     * `key:conditional` (su un senso unico vale solo nel suo verso, [oneway]); null senza.
+     */
+    private fun overtakingConditions(conditional: String, key: String, reverse: Boolean, oneway: Int): String? {
+        if (conditional.isEmpty() || !conditional.contains("$key:")) return null
+        val items = conditional.split(GuidanceAttributes.SEP_ITEM)
+        fun value(k: String) = items.firstOrNull { it.startsWith("$k=") }?.substringAfter('=')
+        value("$key:${if (reverse) "backward" else "forward"}:conditional")?.let { return it }
+        if (oneway == 1 && reverse || oneway == -1 && !reverse) return null
+        return value("$key:conditional")
+    }
+
     private fun sign(s: String): Map<String, Any?> {
         val p = s.split('|')
         return linkedMapOf("destination" to p.getOrElse(0) { "" }, "ref" to p.getOrElse(1) { "" }, "colour" to p.getOrElse(2) { "" })
@@ -149,6 +163,11 @@ class RoadFactsBuilder(private val graph: BaseGraph, private val encoding: Graph
             g.laneSigns(edge, reverse).takeIf { s -> s.isNotEmpty() }?.let { s -> m["lane_signs"] = laneSigns(s) }
             g.adrTunnel(edge).takeIf { v -> v in 2..5 }?.let { v -> m["adr_tunnel"] = "BCDE"[v - 2].toString() }
             g.conditional(edge).takeIf { s -> s.isNotEmpty() }?.let { s -> m["conditional"] = s.split(GuidanceAttributes.SEP_ITEM) }
+            // il divieto di sorpasso nel verso percorso: sempre, o solo alle condizioni (orari, peso) da valutare nell'app
+            if (g.noOvertakingHgv(edge, reverse)) m["no_overtaking_hgv"] = true
+            if (g.noOvertaking(edge, reverse)) m["no_overtaking"] = true
+            overtakingConditions(g.conditional(edge), "overtaking:hgv", reverse, ow)?.let { c -> m["no_overtaking_hgv_if"] = c }
+            overtakingConditions(g.conditional(edge), "overtaking", reverse, ow)?.let { c -> m["no_overtaking_if"] = c }
         } else {
             m["tunnel"] = false; m["bridge"] = false; m["oneway"] = false
         }
