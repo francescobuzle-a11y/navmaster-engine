@@ -205,13 +205,18 @@ class RoadFactsBuilder(private val graph: BaseGraph, private val encoding: Graph
         for (edge in edges) {
             it.setEdge(edge, graph.nodeA(edge))
             val m = facts(edge, false)
-            for (k in listOf("maxspeed", "maxspeed_hgv", "lanes", "turn_lanes", "destination", "destination_ref", "exit", "sign", "lane_signs")) m.remove(k)
+            for (k in listOf("maxspeed", "maxspeed_hgv", "lanes", "turn_lanes", "destination", "destination_ref", "exit", "sign", "lane_signs",
+                    "no_overtaking_hgv", "no_overtaking", "no_overtaking_hgv_if", "no_overtaking_if")) m.remove(k)
             m["oneway"] = g?.oneway(edge) ?: 0
             m["access_ab"] = profile.access.get(it.flags, false)
             m["access_ba"] = profile.access.get(it.flags, true)
             if (g != null) {
                 for ((suffix, rev) in listOf("ab" to false, "ba" to true)) {
                     g.maxSpeed(edge, rev).takeIf { v -> v > 0 }?.let { v -> m["maxspeed_$suffix"] = if (v == GuidanceAttributes.NO_LIMIT) 0 else v }
+                    if (g.noOvertakingHgv(edge, rev)) m["no_overtaking_hgv_$suffix"] = true
+                    if (g.noOvertaking(edge, rev)) m["no_overtaking_$suffix"] = true
+                    overtakingConditions(g.conditional(edge), "overtaking:hgv", rev, g.oneway(edge))?.let { c -> m["no_overtaking_hgv_if_$suffix"] = c }
+                    overtakingConditions(g.conditional(edge), "overtaking", rev, g.oneway(edge))?.let { c -> m["no_overtaking_if_$suffix"] = c }
                     g.lanes(edge, rev).takeIf { v -> v > 0 }?.let { v -> m["lanes_$suffix"] = v }
                     g.turnLanes(edge, rev).takeIf { s -> s.isNotEmpty() }?.let { s -> m["turn_lanes_$suffix"] = s }
                     g.destination(edge, rev).takeIf { s -> s.isNotEmpty() }?.let { s -> m["destination_$suffix"] = s }

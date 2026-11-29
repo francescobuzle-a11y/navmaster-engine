@@ -152,8 +152,11 @@ object GuidanceParser {
     fun adrTunnel(way: OsmWay): Int = WayAttributeParser.adrTunnel(way)
 
     fun conditional(way: OsmWay, transitBans: Boolean = false): String {
+        // il divieto di sorpasso a orario o a peso non sulle rampe, come quello di sempre ([parse])
+        val link = way.tag("highway")?.endsWith("_link") != false
         val sb = StringBuilder()
         for (k in if (transitBans) conditionalKeys + transitConditionalKeys else conditionalKeys) {
+            if (link && k.startsWith("overtaking")) continue
             val v = way.tag(k) ?: continue
             if (sb.isNotEmpty()) sb.append(GuidanceAttributes.SEP_ITEM)
             sb.append(k).append('=').append(v.replace(GuidanceAttributes.SEP_ITEM, ' ').replace(GuidanceAttributes.SEP_FIELD, ' '))

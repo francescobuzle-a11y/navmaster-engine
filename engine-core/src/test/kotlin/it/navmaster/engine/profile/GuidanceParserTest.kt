@@ -44,6 +44,8 @@ class GuidanceParserTest {
         // the timed ban stays in the conditional restrictions (NAVMASTER graphs only)
         assertTrue(p("highway" to "motorway", "overtaking:hgv:conditional" to "no @ (05:00-22:00)").conditional.contains("overtaking:hgv:conditional=no @ (05:00-22:00)"))
         assertFalse(p("highway" to "motorway", "overtaking:hgv:conditional" to "no @ (05:00-22:00)", transit = false).conditional.contains("overtaking"))
+        // not on the ramps either when timed
+        assertFalse(p("highway" to "motorway_link", "overtaking:hgv:conditional" to "no @ (05:00-22:00)").conditional.contains("overtaking"))
     }
 }
 

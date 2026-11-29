@@ -681,8 +681,9 @@ class OsmGraphImporter(
                 val sB = if (rs != null && segIds.size() == n) rs.firstOrNull { it.first == segIds.get(n - 1) }?.second else null
                 val ga = GuidanceParser.parse(way, transitBans)
                 g.set(edge, ga, jA, jB, special?.toString(), sA, sB)
-                if (ga.noOvertakingHgvFwd || ga.noOvertakingHgvBwd) noOvertakeKm[attrs.roadClass.ordinal] += dist / 1000
-                else if (ga.conditional.contains("overtaking:hgv")) noOvertakeCondKm[attrs.roadClass.ordinal] += dist / 1000
+                // only in a direction that can be driven; a timed ban only when one of its rules forbids
+                if ((ga.noOvertakingHgvFwd && ga.oneway != -1) || (ga.noOvertakingHgvBwd && ga.oneway != 1)) noOvertakeKm[attrs.roadClass.ordinal] += dist / 1000
+                else if (Regex("overtaking:hgv(:forward|:backward)?:conditional=[^\u001e]*\bno\s*@").containsMatchIn(ga.conditional)) noOvertakeCondKm[attrs.roadClass.ordinal] += dist / 1000
             }
         }
     }
