@@ -78,7 +78,7 @@ jobs:
             d=/mnt/grafi/$c
             sudo mkdir -p "$d" && sudo chown "$USER" "$d"
             # the package whole, or in parts (over 2 GB: Germany, France)
-            u="https://github.com/francescobuzle-a11y/navmaster/releases/download/dati-$c"
+            u="https://github.com/francescobuzle-a11y/navmaster-rilasci/releases/download/dati-$c"
             # GitHub answers 504 now and then: each file retried (curl retries 5xx and timeouts; a missing part, 404, ends the loop)
             R="--retry 6 --retry-delay 20"
             if curl -fsSIL $R "$u/nm.tar.gz" >/dev/null 2>&1; then curl -fsSL $R "$u/nm.tar.gz" | tar -xz -C "$d"
