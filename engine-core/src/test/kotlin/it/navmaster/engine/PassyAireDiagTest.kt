@@ -64,7 +64,13 @@ class PassyAireDiagTest {
                 CarProfile(VehicleProfileOptions(useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR")),
                 HgvProfile(VehicleProfileOptions(maximumGradeLevel = 1, useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR", blockBarriers = block)),
             )
-            val (built, _) = RoutingGraph.build(Zona(f, openAire, twoWayLanes = label.startsWith("come sopra")), dir, profiles)
+            val (built, stats) = RoutingGraph.build(Zona(f, openAire, twoWayLanes = label.startsWith("come sopra")), dir, profiles)
+            if (label == "dati veri") {
+                // il rapporto dell'import su Passy–Chamonix: sbarre aperte, punti chiusi al camion, deviazioni
+                println("PASSY rapporto: sbarre aperte ${stats.hgvOpenGates}, punti chiusi ${stats.truckBlocks.size}")
+                for (r in it.navmaster.engine.routing.DetourScan.run(built, stats.truckBlocks).sortedByDescending { it.extraM }.take(10))
+                    println("PASSY rapporto: ${r.block.kind} ${r.block.osmId} ${r.block.road} (${r.block.highway}) [${r.block.cause}] auto %.1f km, camion %.1f km".format(r.carM / 1000, r.detourM / 1000))
+            }
             built.close()
             RoutingGraph.load(dir, mmap = false).use { rg ->
                 for ((who, opts) in listOf(

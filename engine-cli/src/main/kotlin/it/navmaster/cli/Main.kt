@@ -213,22 +213,21 @@ private fun importGraph(args: List<String>) {
         }
         // sbarre e divieti che chiudono il camion sulle strade principali (rapporto dell'import, --report)
         if (stats.hgvOpenGates > 0) println("camion, sbarre e cancelli aperti su strade principali e corsie dei camion: %,d".format(stats.hgvOpenGates))
-        if (stats.truckBlocks.isNotEmpty()) {
-            val (barriers, bans) = stats.truckBlocks.partition { b -> b.kind == TruckBlock.Kind.BARRIER }
-            println("camion, punti chiusi su strade principali e corsie dei camion: %,d barriere, %,d way vietate (aperte all'auto)".format(barriers.size, bans.size))
-            opt(args, "report")?.let { path ->
-                val t0 = System.currentTimeMillis()
-                val results = DetourScan.run(it, stats.truckBlocks)
-                val shown = DetourScan.reported(results)
-                DetourScan.write(File(path), results)
-                println("camion, deviazioni: %,d righe nel rapporto %s (%.1f s)".format(shown.size, path, (System.currentTimeMillis() - t0) / 1000.0))
-                for (r in shown.take(25)) {
-                    val b = r.block
-                    println("  %s %s/%d %s (%s) %s: auto %.1f km, camion %s".format(
-                        if (b.kind == TruckBlock.Kind.BARRIER) "barriera" else "divieto",
-                        if (b.kind == TruckBlock.Kind.BARRIER) "node" else "way", b.osmId, b.road, b.highway, b.cause,
-                        r.carM / 1000, if (r.detourM.isNaN()) "nessuna strada entro 60 min" else "%.1f km, %.0f min".format(r.detourM / 1000, r.detourS / 60)))
-                }
+        val (barriers, bans) = stats.truckBlocks.partition { b -> b.kind == TruckBlock.Kind.BARRIER }
+        println("camion, punti chiusi su strade principali e corsie dei camion: %,d barriere, %,d way vietate (aperte all'auto)".format(barriers.size, bans.size))
+        // il rapporto si scrive sempre (anche vuoto, con l'intestazione): un file per Paese nella CI
+        opt(args, "report")?.let { path ->
+            val t0 = System.currentTimeMillis()
+            val results = DetourScan.run(it, stats.truckBlocks)
+            val shown = DetourScan.reported(results)
+            DetourScan.write(File(path), results)
+            println("camion, deviazioni: %,d righe nel rapporto %s (%.1f s)".format(shown.size, path, (System.currentTimeMillis() - t0) / 1000.0))
+            for (r in shown.take(25)) {
+                val b = r.block
+                println("  %s %s/%d %s (%s) %s: auto %.1f km, camion %s".format(
+                    if (b.kind == TruckBlock.Kind.BARRIER) "barriera" else "divieto",
+                    if (b.kind == TruckBlock.Kind.BARRIER) "node" else "way", b.osmId, b.road, b.highway, b.cause,
+                    r.carM / 1000, if (!r.searched) "non cercata" else if (r.detourM.isNaN()) "nessuna strada entro 60 min" else "%.1f km, %.0f min".format(r.detourM / 1000, r.detourS / 60)))
             }
         }
         println("bbox: ${it.graph.bounds}")
