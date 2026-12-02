@@ -1,0 +1,178 @@
+package it.navmaster.engine
+
+import it.navmaster.engine.osm.OsmSink
+import it.navmaster.engine.osm.OsmSource
+import it.navmaster.engine.osm.OsmWay
+import it.navmaster.engine.osm.TruckBlock
+import it.navmaster.engine.profile.CarProfile
+import it.navmaster.engine.profile.HgvProfile
+import it.navmaster.engine.profile.SpeedModel
+import it.navmaster.engine.profile.VehicleProfileOptions
+import it.navmaster.engine.routing.DetourScan
+import it.navmaster.engine.routing.RouteNotFoundException
+import it.navmaster.engine.weighting.VehicleParameters
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * Le barriere sui nodi: l'arco di lunghezza zero va nel senso della way (anche a senso unico), e col
+ * modello NAVMASTER le sbarre e i cancelli senza accesso si aprono al camion sulle strade principali e
+ * sulle corsie dei camion (Aire de Régulation di Passy), con 30 s di attesa.
+ *
+ * Grafo: la strada diretta 1–2–3 (2 è la barriera, ~1,5 km) e la deviazione 1–4–5–3 (~5,7 km, secondaria
+ * a doppio senso).
+ */
+class BarrierEdgeTest {
+    private class Area(val direct: List<OsmWay>, val gate: Map<String, String>) : OsmSource {
+        val nodes = listOf(
+            Triple(1L, 47.0, 10.0), Triple(2L, 47.0, 10.01), Triple(3L, 47.0, 10.02),
+            Triple(4L, 47.02, 10.0), Triple(5L, 47.02, 10.02),
+        )
+        val ways = direct + OsmWay(20, mapOf("highway" to "secondary"), longArrayOf(1, 4, 5, 3))
+        override val nodeCount get() = nodes.size.toLong()
+        override val wayCount get() = ways.size.toLong()
+        override fun read(sink: OsmSink, nodes: Boolean, ways: Boolean, relations: Boolean) {
+            if (nodes) for ((id, lat, lon) in this.nodes) sink.node(id, lat, lon, if (id == 2L) gate else null)
+            if (ways) for (w in this.ways) sink.way(w)
+        }
+    }
+
+    private val truck = VehicleParameters(weight = 40.0, height = 4.0)
+
+    /** Metri del camion (e dell'auto) da [a] a [b], con e senza costi di svolta; +∞ senza strada. */
+    private fun distances(area: Area, model: SpeedModel, a: Pair<Double, Double>, b: Pair<Double, Double>): Map<String, Double> {
+        val dir = Files.createTempDirectory("nme-barrier").toFile().also { it.deleteOnExit() }
+        val profiles = listOf(
+            CarProfile(VehicleProfileOptions(useAcceleration = false, blockFords = false, speedModel = model, country = "FR")),
+            HgvProfile(VehicleProfileOptions(maximumGradeLevel = 1, useAcceleration = false, blockFords = false, speedModel = model, country = "FR")),
+        )
+        val (built, _) = RoutingGraph.build(area, dir, profiles)
+        built.close()
+        return RoutingGraph.load(dir, mmap = false).use { rg ->
+            listOf(
+                "camion" to RouteOptions(profile = "driving-hgv", vehicleParameters = truck, allowCH = false),
+                "camion senza svolte" to RouteOptions(profile = "driving-hgv", vehicleParameters = truck, allowCH = false, turnCosts = false),
+                "auto" to RouteOptions(profile = "driving-car", allowCH = false),
+            ).associate { (name, o) ->
+                val r = rg.router(o)
+                name to try { r.route(r.snap(a.first, a.second, 50.0, 0), r.snap(b.first, b.second, 50.0, 1)).distance } catch (e: RouteNotFoundException) { Double.POSITIVE_INFINITY }
+            }
+        }
+    }
+
+    private val west = 47.0 to 10.0005
+    private val east = 47.0 to 10.0195
+    private fun oneway(vararg ids: Long, tags: Map<String, String> = mapOf("highway" to "primary")) = tags + ("oneway" to "yes") to ids
+
+    @Test
+    fun `a barrier open for the truck stays open on a one-way road, whatever the order of the ways`() {
+        val gate = mapOf("barrier" to "gate", "hgv" to "yes") // chiuso all'auto, aperto al camion (anche con ORS)
+        val layouts = mapOf(
+            "barriera a metà della way" to listOf(OsmWay(10, mapOf("highway" to "primary", "oneway" to "yes"), longArrayOf(1, 2, 3))),
+            "barriera alla fine della prima way" to listOf(OsmWay(10, mapOf("highway" to "primary", "oneway" to "yes"), longArrayOf(1, 2)),
+                OsmWay(11, mapOf("highway" to "primary", "oneway" to "yes"), longArrayOf(2, 3))),
+            "barriera all'inizio della prima way letta" to listOf(OsmWay(11, mapOf("highway" to "primary", "oneway" to "yes"), longArrayOf(2, 3)),
+                OsmWay(10, mapOf("highway" to "primary", "oneway" to "yes"), longArrayOf(1, 2))),
+        )
+        for (model in listOf(SpeedModel.ORS, SpeedModel.NAVMASTER)) for ((name, ways) in layouts) {
+            val d = distances(Area(ways, gate), model, west, east)
+            println("barriera aperta al camion, $model, $name: $d")
+            assertTrue(d.getValue("camion") < 2000, "$model, $name: il camion passa dalla barriera (${d["camion"]})")
+            assertTrue(d.getValue("camion senza svolte") < 2000, "$model, $name: anche senza costi di svolta")
+            assertTrue(d.getValue("auto") > 4000, "$model, $name: l'auto no (${d["auto"]})")
+            // contromano no: il senso unico vale anche per l'arco della barriera
+            val back = distances(Area(ways, gate), model, east, west)
+            assertTrue(back.getValue("camion") > 4000, "$model, $name: contromano il camion gira dalla deviazione (${back["camion"]})")
+        }
+    }
+
+    @Test
+    fun `NAVMASTER lifts gates without access for the truck only on main roads and truck lanes`() {
+        fun truckM(wayTags: Map<String, String>, gate: Map<String, String>, model: SpeedModel = SpeedModel.NAVMASTER) =
+            distances(Area(listOf(OsmWay(10, wayTags + ("oneway" to "yes"), longArrayOf(1, 2, 3))), gate), model, west, east)
+        val lift = mapOf("barrier" to "lift_gate")
+        val cases = listOf(
+            Triple("primaria, sbarra senza accesso", truckM(mapOf("highway" to "primary"), lift), true),
+            Triple("superstrada, cancello", truckM(mapOf("highway" to "trunk"), mapOf("barrier" to "gate")), true),
+            Triple("corsia dei camion (service, hgv=designated)", truckM(mapOf("highway" to "service", "hgv" to "designated"), lift), true),
+            Triple("strada di servizio", truckM(mapOf("highway" to "service"), lift), false),
+            Triple("residenziale", truckM(mapOf("highway" to "residential"), mapOf("barrier" to "gate")), false),
+            Triple("primaria, sbarra con access=no", truckM(mapOf("highway" to "primary"), lift + ("access" to "no")), false),
+            Triple("primaria, cancello chiuso a chiave", truckM(mapOf("highway" to "primary"), mapOf("barrier" to "gate", "locked" to "yes")), false),
+            Triple("primaria, paletti (bollard)", truckM(mapOf("highway" to "primary"), mapOf("barrier" to "bollard")), false),
+            Triple("primaria, sbarra, modello ORS", truckM(mapOf("highway" to "primary"), lift, SpeedModel.ORS), false),
+        )
+        for ((name, d, open) in cases) {
+            println("sbarra, $name: $d")
+            if (open) assertTrue(d.getValue("camion") < 2000, "$name: il camion passa (${d["camion"]})")
+            else assertTrue(d.getValue("camion") > 4000, "$name: il camion gira (${d["camion"]})")
+            assertTrue(d.getValue("auto") > 4000, "$name: l'auto resta fuori (${d["auto"]})")
+        }
+    }
+
+    @Test
+    fun `an open gate costs the truck 30 seconds`() {
+        fun seconds(gate: Map<String, String>?): Double {
+            val dir = Files.createTempDirectory("nme-barrier-s").toFile().also { it.deleteOnExit() }
+            val area = Area(listOf(OsmWay(10, mapOf("highway" to "primary", "oneway" to "yes"), longArrayOf(1, 2, 3))), gate ?: emptyMap())
+            val (built, _) = RoutingGraph.build(area, dir, listOf(HgvProfile(VehicleProfileOptions(maximumGradeLevel = 1, useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR"))))
+            built.close()
+            return RoutingGraph.load(dir, mmap = false).use { rg ->
+                val r = rg.router(RouteOptions(profile = "driving-hgv", vehicleParameters = truck, allowCH = false))
+                r.route(r.snap(west.first, west.second, 50.0, 0), r.snap(east.first, east.second, 50.0, 1)).millis / 1000.0
+            }
+        }
+        val plain = seconds(null)
+        val gated = seconds(mapOf("barrier" to "lift_gate"))
+        println("sbarra aperta: %.1f s senza, %.1f s con".format(plain, gated))
+        assertEquals(HgvProfile.GATE_SECONDS, gated - plain, 1.0)
+    }
+
+    @Test
+    fun `the import reports what closes the truck on main roads, with its detour`() {
+        val dir = Files.createTempDirectory("nme-barrier-r").toFile().also { it.deleteOnExit() }
+        // 1–2–3 primaria vietata ai camion (hgv=no) a doppio senso; la barriera chiusa (access=no) sulla 6–7 primaria
+        val area = object : OsmSource {
+            val nodes = listOf(Triple(1L, 47.0, 10.0), Triple(2L, 47.0, 10.01), Triple(3L, 47.0, 10.02), Triple(4L, 47.02, 10.0), Triple(5L, 47.02, 10.02),
+                Triple(6L, 46.99, 10.0), Triple(7L, 46.99, 10.02), Triple(8L, 46.99, 10.01))
+            val ways = listOf(
+                OsmWay(10, mapOf("highway" to "primary", "hgv" to "no", "ref" to "N 1"), longArrayOf(1, 2, 3)),
+                OsmWay(20, mapOf("highway" to "secondary"), longArrayOf(1, 4, 5, 3)),
+                OsmWay(30, mapOf("highway" to "primary", "ref" to "N 2"), longArrayOf(6, 8, 7)),
+                OsmWay(31, mapOf("highway" to "secondary"), longArrayOf(6, 1)),
+                OsmWay(32, mapOf("highway" to "secondary"), longArrayOf(7, 3)),
+            )
+            override val nodeCount get() = nodes.size.toLong()
+            override val wayCount get() = ways.size.toLong()
+            override fun read(sink: OsmSink, nodes: Boolean, ways: Boolean, relations: Boolean) {
+                if (nodes) for ((id, lat, lon) in this.nodes) sink.node(id, lat, lon, if (id == 8L) mapOf("barrier" to "lift_gate", "access" to "no") else null)
+                if (ways) for (w in this.ways) sink.way(w)
+            }
+        }
+        val profiles = listOf(
+            CarProfile(VehicleProfileOptions(useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR")),
+            HgvProfile(VehicleProfileOptions(maximumGradeLevel = 1, useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR")),
+        )
+        val (built, stats) = RoutingGraph.build(area, dir, profiles)
+        built.use { rg ->
+            val kinds = stats.truckBlocks.map { "${it.kind} ${it.osmId}" }.sorted()
+            assertEquals(listOf("ACCESS 10", "BARRIER 8"), kinds)
+            val results = DetourScan.run(rg, stats.truckBlocks)
+            for (r in results) println("rapporto: ${r.block.kind} ${r.block.osmId} ${r.block.road} [${r.block.cause}] auto %.0f m, camion %.0f m".format(r.carM, r.detourM))
+            val ban = results.single { it.block.kind == TruckBlock.Kind.ACCESS }
+            assertEquals(1520.0, ban.carM, 60.0)
+            assertTrue(ban.detourM > 5000 && ban.detourM < 6500, "la deviazione del camion per la N 1: ${ban.detourM}")
+            assertTrue(ban.block.cause.contains("hgv=no"))
+            val gate = results.single { it.block.kind == TruckBlock.Kind.BARRIER }
+            assertTrue(gate.block.cause.contains("access=no"))
+            assertTrue(gate.detourM > 2000, "la deviazione del camion per la sbarra chiusa: ${gate.detourM}")
+            val file = java.io.File(dir, "rapporto.tsv")
+            DetourScan.write(file, results)
+            val lines = file.readLines()
+            assertEquals(3, lines.size, lines.joinToString("\n"))
+            assertTrue(lines[1].contains("openstreetmap.org/"))
+        }
+    }
+}

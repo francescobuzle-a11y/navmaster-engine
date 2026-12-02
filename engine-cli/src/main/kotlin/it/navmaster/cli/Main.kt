@@ -1,5 +1,7 @@
 package it.navmaster.cli
 
+import it.navmaster.engine.osm.TruckBlock
+import it.navmaster.engine.routing.DetourScan
 import it.navmaster.engine.Engine
 import it.navmaster.engine.RouteOptions
 import it.navmaster.engine.RoutingGraph
@@ -26,13 +28,14 @@ import kotlin.system.exitProcess
 private const val USAGE = """
 navmaster-engine
 
-  import <file.osm.pbf> <cartella-grafo> [--profiles=car,hgv] [--speed-model=navmaster|ors] [--country=IT] [--dem=<cartella .hgt> [--dem-source=copernicus-glo90]] [--no-ch] [--no-width-from-carriageway] [--no-toll-nodes] [--mmap] [--core=narrow] [--landmark-sets=tollways,highways]
+  import <file.osm.pbf> <cartella-grafo> [--profiles=car,hgv] [--speed-model=navmaster|ors] [--country=IT] [--dem=<cartella .hgt> [--dem-source=copernicus-glo90]] [--no-ch] [--no-width-from-carriageway] [--no-toll-nodes] [--mmap] [--core=narrow] [--landmark-sets=tollways,highways] [--report=<file.tsv>]
                                          costruisce il grafo (--mmap: file su disco invece che in RAM; --core=narrow: core ridotto, senza autostrade e strade veloci;
                                          --landmark-sets: gli insiemi di landmark in più, con quelle strade escluse, come gli `lmsets` di ORS; predefinito tollways, `none` per nessuno;
                                          --speed-model: navmaster (predefinito: cartello, legge del Paese, ritardi a semafori, stop, precedenze e rotatorie)
                                          o ors (accelerazione per way di openrouteservice, per il confronto con ORS); --country: Paese ISO dei limiti legali del camion;
                                          --dem: celle .hgt SRTM (N46E011.hgt) per le salite e le discese del camion, solo col modello navmaster;
-                                         --dem-source: la fonte scritta nel grafo, altrimenti il file SOURCE della cartella o «hgt»)
+                                         --dem-source: la fonte scritta nel grafo, altrimenti il file SOURCE della cartella o «hgt»;
+                                         --report: le barriere e i divieti che chiudono il camion sulle strade principali, con la sua deviazione)
   info <cartella-grafo>                                          riepilogo del grafo
   route <cartella-grafo> <lat,lon> <lat,lon> [--profile=driving-hgv] [--weighting=fastest|shortest|recommended]
         [--avoid=highways,tollways,ferries,fords] [--height=4.0 --weight=40 --width=2.55 --length=18.75 --hazmat] [--no-turn-costs] [--no-ch]
@@ -207,6 +210,26 @@ private fun importGraph(args: List<String>) {
                 t.slopeShareByClass.entries.joinToString(", ") { "%s %.2f %%".format(it.key, 100 * it.value) })
             println("terreno, curve: %.2f s/km persi in media, %.2f %% dei sensi d'arco cambiati".format(
                 if (t.km > 0) t.curveLossMin * 60 / t.km else 0.0, if (it.graph.edgeCount > 0) 100.0 * t.changedEdgeDirections / (2.0 * it.graph.edgeCount) else 0.0))
+        }
+        // sbarre e divieti che chiudono il camion sulle strade principali (rapporto dell'import, --report)
+        if (stats.hgvOpenGates > 0) println("camion, sbarre e cancelli aperti su strade principali e corsie dei camion: %,d".format(stats.hgvOpenGates))
+        if (stats.truckBlocks.isNotEmpty()) {
+            val (barriers, bans) = stats.truckBlocks.partition { b -> b.kind == TruckBlock.Kind.BARRIER }
+            println("camion, punti chiusi su strade principali e corsie dei camion: %,d barriere, %,d way vietate (aperte all'auto)".format(barriers.size, bans.size))
+            opt(args, "report")?.let { path ->
+                val t0 = System.currentTimeMillis()
+                val results = DetourScan.run(it, stats.truckBlocks)
+                val shown = DetourScan.reported(results)
+                DetourScan.write(File(path), results)
+                println("camion, deviazioni: %,d righe nel rapporto %s (%.1f s)".format(shown.size, path, (System.currentTimeMillis() - t0) / 1000.0))
+                for (r in shown.take(25)) {
+                    val b = r.block
+                    println("  %s %s/%d %s (%s) %s: auto %.1f km, camion %s".format(
+                        if (b.kind == TruckBlock.Kind.BARRIER) "barriera" else "divieto",
+                        if (b.kind == TruckBlock.Kind.BARRIER) "node" else "way", b.osmId, b.road, b.highway, b.cause,
+                        r.carM / 1000, if (r.detourM.isNaN()) "nessuna strada entro 60 min" else "%.1f km, %.0f min".format(r.detourM / 1000, r.detourS / 60)))
+                }
+            }
         }
         println("bbox: ${it.graph.bounds}")
         println("priorità del peso consigliato: ${it.encoding.priorityModel.id}")

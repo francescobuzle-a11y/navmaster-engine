@@ -1,5 +1,6 @@
 package it.navmaster.engine.osm
 
+import it.navmaster.engine.profile.CarProfile
 import com.carrotsearch.hppc.LongIntHashMap
 import com.carrotsearch.hppc.LongArrayList
 import com.carrotsearch.hppc.LongObjectHashMap
@@ -63,7 +64,29 @@ data class ImportStats(
      * fuori dal riquadro, non conta).
      */
     val demUsed: Boolean = false,
+    /** Archi di barriera aperti al camion dal modello NAVMASTER ([it.navmaster.engine.profile.HgvProfile.openGate]). */
+    val hgvOpenGates: Int = 0,
+    /**
+     * I punti delle strade principali e delle corsie dei camion che chiudono il camion ([TruckBlock]): le
+     * barriere chiuse per lui, e le way vietate a lui ma non all'auto. Per il rapporto dell'import.
+     */
+    val truckBlocks: List<TruckBlock> = emptyList(),
 )
+
+/**
+ * Un punto di una strada principale (o di una corsia dei camion) che il camion non può passare: una
+ * barriera chiusa per lui ([Kind.BARRIER], [osmId] è il nodo) o una way vietata a lui ma non all'auto
+ * ([Kind.ACCESS], [osmId] è la way). [from] e [to]: i nodi del grafo prima e dopo, nel senso della way, fra
+ * cui il rapporto cerca la deviazione del camion. [cause]: i tag che lo chiudono.
+ */
+class TruckBlock(val kind: Kind, val osmId: Long, val lat: Double, val lon: Double, val highway: String, val road: String,
+                 val cause: String, val from: Int, val to: Int, val lengthM: Double) {
+    enum class Kind { BARRIER, ACCESS }
+}
+
+/** Le chiavi che dicono perché il camion è chiuso, nel rapporto ([TruckBlock.cause]). */
+private val BLOCK_CAUSE_KEYS = listOf("barrier", "locked", "access", "vehicle", "motor_vehicle", "hgv", "goods", "motorcar", "hgv:conditional", "access:conditional")
+private const val MAX_TRUCK_BLOCKS = 50_000
 
 /**
  * Il terreno del camion all'import (modello NAVMASTER, [it.navmaster.engine.terrain.WayTerrain]),
@@ -163,6 +186,8 @@ class OsmGraphImporter(
 
     private var acceptedWays = 0L
     private var barrierEdges = 0
+    private var hgvOpenGates = 0
+    private val truckBlocks = ArrayList<TruckBlock>()
     private var tollNodeEdges = 0
     private val wayAccess = Array(profiles.size) { Access.CAN_SKIP }
     private val wayResults = arrayOfNulls<WaySpeedAccess>(profiles.size)
@@ -184,6 +209,7 @@ class OsmGraphImporter(
     private val nearEnd = java.util.BitSet()
     private val delayEvents = IntArray(NodeDelays.Control.entries.size)
     private val hgvIndex = profiles.indexOfFirst { it.profile.name == "heavyvehicle" }
+    private val carIndex = profiles.indexOfFirst { it.profile is CarProfile }
     private val classLength = DoubleArray(RoadClass.entries.size)
     private val classSpeedLength = DoubleArray(RoadClass.entries.size)
     private var signedKm = 0.0
@@ -257,7 +283,8 @@ class OsmGraphImporter(
                 lossMin = tLoss / 60, changedEdgeDirections = tChanged,
                 slopeShareByClass = RoadClass.entries.filter { tClassKm[it.ordinal] > 0 }
                     .associate { it.name.lowercase() to tClassSlowKm[it.ordinal] / tClassKm[it.ordinal] }),
-            demUsed = options.dem != null && tDemWays > 0)
+            demUsed = options.dem != null && tDemWays > 0,
+            hgvOpenGates = hgvOpenGates, truckBlocks = truckBlocks)
     }
 
     /** Vero se almeno un profilo può percorrere la way; riempie [wayAccess]. */
@@ -407,15 +434,40 @@ class OsmGraphImporter(
                 val next: Int
                 if (segmentStart >= 0) {
                     lats.add(graph.lat(tower)); lons.add(graph.lon(tower)); segIds.add(id)
-                    addEdge(way, segmentStart, if (bt != null) splitBarrier(way, tower, bt) else tower, segmentStartIdx)
+                    addEdge(way, segmentStart, if (bt != null) splitBarrier(way, tower, bt, id, intoWay = false) else tower, segmentStartIdx)
                     next = tower
                 } else {
-                    next = if (bt != null) splitBarrier(way, tower, bt) else tower
+                    next = if (bt != null) splitBarrier(way, tower, bt, id, intoWay = true) else tower
                 }
                 segmentStart = next; segmentStartIdx = i
                 lats.clear(); lons.clear(); segIds.clear()
                 lats.add(graph.lat(next)); lons.add(graph.lon(next)); segIds.add(id)
             }
+            flushAccessBlock(way)
+        }
+
+        // la way vietata al camion ma non all'auto, su una strada principale: dal primo all'ultimo arco (rapporto)
+        private var blockWay = -1L
+        private var blockFrom = -1; private var blockTo = -1; private var blockForward = true
+        private var blockLen = 0.0; private var blockLat = 0.0; private var blockLon = 0.0
+
+        private fun accessBlock(way: OsmWay, from: Int, to: Int, dist: Double) {
+            if (hgvIndex < 0 || carIndex < 0) return
+            val car = wayResults[carIndex] ?: return
+            if (wayResults[hgvIndex] != null || !truckReport(way)) return
+            if (blockWay != way.id) {
+                blockWay = way.id; blockFrom = from; blockLen = 0.0; blockForward = car.forward
+                blockLat = lats[lats.size / 2]; blockLon = lons[lons.size / 2]
+            }
+            blockTo = to; blockLen += dist
+        }
+
+        private fun flushAccessBlock(way: OsmWay) {
+            if (blockWay != way.id) return
+            blockWay = -1L
+            // nel senso dell'auto: una way a senso unico all'indietro (`oneway=-1`) va da [blockTo] a [blockFrom]
+            val (a, b) = if (blockForward) blockFrom to blockTo else blockTo to blockFrom
+            addTruckBlock(TruckBlock.Kind.ACCESS, way.id, blockLat, blockLon, way, way.tags, a, b, blockLen)
         }
 
         /** Chiude il segmento aperto su un nodo mancante: l'ultimo pillar diventa torre. */
@@ -435,21 +487,53 @@ class OsmGraphImporter(
             return t
         }
 
-        private fun splitBarrier(way: OsmWay, tower: Int, tags: Map<String, String>): Int {
+        /**
+         * La barriera [osmId] della way: una copia del nodo e un arco di lunghezza zero che porta l'accesso della
+         * barriera per ogni profilo ([it.navmaster.engine.profile.VehicleProfile.isBarrierOn], coi secondi persi
+         * quando è aperta). L'arco va nel senso della way, come nell'OSMReader di GraphHopper: dal nodo alla copia
+         * quando la way parte dalla barriera ([intoWay]), dalla copia al nodo quando ci arriva o la attraversa
+         * (la way prima della barriera finisce sulla copia). Nel senso opposto, com'era prima, una barriera
+         * aperta per un mezzo restava chiusa sulle strade a senso unico: le corsie dei camion dell'Aire de
+         * Régulation di Passy, anche con la sbarra aperta.
+         */
+        private fun splitBarrier(way: OsmWay, tower: Int, tags: Map<String, String>, osmId: Long, intoWay: Boolean): Int {
             val copy = graph.addNode(graph.lat(tower), graph.lon(tower))
-            val e = graph.addEdge(tower, copy, 0.0)
+            val from = if (intoWay) tower else copy
+            val to = if (intoWay) copy else tower
+            val e = graph.addEdge(from, to, 0.0)
             val flags = graph.encodedValues.newFlags()
             val attrs = WayAttributeParser.parse(way, isFerry = false, widthFromCarriageway = options.widthFromCarriageway, privateMainRoads = privateMainRoads, transitBans = transitBans)
             encoding.shared.write(flags, attrs)
+            var truckClosed = false
             for (i in profiles.indices) {
                 val pe = profiles[i]
                 val r = pe.profile.analyse(way, wayAccess[i], 0.0)
-                val blocked = pe.profile.isBarrier(tags)
+                val blocked = pe.profile.isBarrierOn(tags, way)
                 pe.write(flags, if (r == null || blocked) null else r)
+                if (r != null && !blocked) {
+                    val s = pe.profile.barrierSeconds(tags, way)
+                    if (s > 0) {
+                        pe.writeDelay(flags, if (r.forward) s else 0.0, if (r.backward) s else 0.0)
+                        if (i == hgvIndex) hgvOpenGates++
+                    }
+                }
+                if (i == hgvIndex && r != null && blocked) truckClosed = true
             }
             graph.setFlags(e, flags)
             barrierEdges++
+            if (truckClosed && truckReport(way)) addTruckBlock(TruckBlock.Kind.BARRIER, osmId, graph.lat(tower), graph.lon(tower), way, tags, from, to, 0.0)
             return copy
+        }
+
+        /** Le way del rapporto dei punti chiusi al camion: strade principali e corsie dei camion. */
+        private fun truckReport(way: OsmWay): Boolean =
+            way.tag("highway") in it.navmaster.engine.profile.HgvProfile.MAIN_ROADS || way.hasTag("hgv", "designated")
+
+        private fun addTruckBlock(kind: TruckBlock.Kind, osmId: Long, lat: Double, lon: Double, way: OsmWay, causeTags: Map<String, String>, from: Int, to: Int, length: Double) {
+            if (truckBlocks.size >= MAX_TRUCK_BLOCKS) return
+            val road = listOfNotNull(way.tag("ref"), way.tag("name")).joinToString(" ").ifEmpty { "way ${way.id}" }
+            val cause = BLOCK_CAUSE_KEYS.mapNotNull { k -> causeTags[k]?.let { "$k=$it" } }.joinToString(" ")
+            truckBlocks += TruckBlock(kind, osmId, lat, lon, way.tag("highway") ?: "", road, cause, from, to, length)
         }
 
         /** Il pedaggio dei caselli e dei portali sui punti dell'arco corrente (vedi [ImportOptions.tollNodes]). */
@@ -662,6 +746,7 @@ class OsmGraphImporter(
                 profiles[i].write(flags, r)
             }
             if (nodeDelays) interiorDelays(edge, n, flags)
+            if (!isFerry) accessBlock(way, from, to, dist)
             speedStats(way, dist, baseHgvSpeed)
             graph.setFlags(edge, flags)
             val name = wayName(way)

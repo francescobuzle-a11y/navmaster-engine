@@ -280,6 +280,16 @@ abstract class VehicleProfile(
         return false
     }
 
+    /**
+     * La barriera del nodo per questo mezzo sulla way [way] che la attraversa: come [isBarrier], salvo le
+     * eccezioni del profilo ([HgvProfile.openGate]). L'import la chiede solo per i nodi che almeno un
+     * profilo considera barriera.
+     */
+    open fun isBarrierOn(nodeTags: Map<String, String>, way: OsmWay): Boolean = isBarrier(nodeTags)
+
+    /** I secondi persi passando la barriera del nodo sulla way [way] quando per questo mezzo è aperta (0: nessuno). */
+    open fun barrierSeconds(nodeTags: Map<String, String>, way: OsmWay): Double = 0.0
+
     // --- traghetti ------------------------------------------------------------------------
 
     /** GraphHopper `FerrySpeedCalculator(speedFactor, maxSpeed, long=30, short=20, unknown=5)`. */

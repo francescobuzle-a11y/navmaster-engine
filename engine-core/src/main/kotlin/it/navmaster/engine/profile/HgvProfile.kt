@@ -146,6 +146,29 @@ class HgvProfile(options: VehicleProfileOptions = VehicleProfileOptions(maximumG
     fun transitExemption(way: OsmWay): Boolean =
         options.speedModel == SpeedModel.NAVMASTER && HgvTransit.hgvNoWithDestinationExemption(way)
 
+    /**
+     * Modello NAVMASTER: una sbarra o un cancello (`barrier=gate|lift_gate|swing_gate`) senza tag di accesso
+     * sul nodo, su una corsia dei camion (`hgv=designated`) o su una strada principale ([MAIN_ROADS]), è
+     * aperto al camion: sono le sbarre delle aree di regolazione, delle dogane, delle pese, degli imbarchi,
+     * che si alzano per chi deve passare. Con ORS (`block_barriers`) erano chiuse: all'Aire de Régulation
+     * di Passy, dove la carreggiata principale della N205 è `hgv=no`, il camion diretto al Monte Bianco
+     * saliva per le stradine di Passy e la D13 fino a Servoz (+13 minuti). Costa [GATE_SECONDS].
+     * Restano chiuse altrove (strade private, piazzali, campagne), con `locked=yes` e con un accesso sul
+     * nodo che le chiude (`access=no`, `private`…). ORS non cambia.
+     */
+    fun openGate(nodeTags: Map<String, String>, way: OsmWay): Boolean {
+        if (options.speedModel != SpeedModel.NAVMASTER) return false
+        if (nodeTags["barrier"] !in OPEN_GATES || nodeTags["locked"] == "yes") return false
+        if (restrictions.any { nodeTags.containsKey(it) } || hgvAccess.any { nodeTags.containsKey(it) }) return false
+        return way.hasTag("hgv", "designated") || highwayValue(way) in MAIN_ROADS
+    }
+
+    override fun isBarrierOn(nodeTags: Map<String, String>, way: OsmWay): Boolean =
+        isBarrier(nodeTags) && !openGate(nodeTags, way)
+
+    override fun barrierSeconds(nodeTags: Map<String, String>, way: OsmWay): Double =
+        if (isBarrier(nodeTags) && openGate(nodeTags, way)) GATE_SECONDS else 0.0
+
     override fun priority(way: OsmWay): PriorityCode {
         if (privateMainRoad(way)) return PriorityCode.REACH_DEST
         if (way.hasTag("hgv", "designated") ||
@@ -183,6 +206,10 @@ class HgvProfile(options: VehicleProfileOptions = VehicleProfileOptions(maximumG
     companion object {
         /** Le strade principali su cui un `private` per il camion si legge come corsia riservata ([privateMainRoad]). */
         val MAIN_ROADS = setOf("motorway", "motorway_link", "motorroad", "trunk", "trunk_link", "primary", "primary_link")
+        /** Le barriere che si aprono per chi deve passare ([openGate]). */
+        val OPEN_GATES = setOf("gate", "lift_gate", "swing_gate")
+        /** Il tempo perso a una sbarra aperta ([openGate]): fermarsi, aspettare che si alzi, ripartire. */
+        const val GATE_SECONDS = 30.0
         /**
          * La massa del camion di riferimento (autoarticolato da 40 t) per le regole che dipendono dal peso
          * senza conoscere il veicolo: limiti di velocità condizionali e divieti di transito ([HgvTransit]).

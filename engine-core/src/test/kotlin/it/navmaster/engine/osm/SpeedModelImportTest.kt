@@ -73,8 +73,10 @@ class SpeedModelImportTest {
         assertEquals(21146, graph.edgeCount)
         assertEquals(6, graph.intsForFlags)
         val (flags, weights) = fingerprint(graph, encoding)
-        assertEquals(-1038835248884379400L, flags, "flag degli archi diversi da prima")
         assertEquals(120975768520584473L, weights, "pesi o tempi degli archi diversi da prima")
+        // 2026-12-03: gli archi delle barriere nel senso della way, come in GraphHopper (prima -1038835248884379400):
+        // cambiano solo i loro due capi, pesi e tempi di ogni arco sono quelli di prima (impronta dei pesi uguale)
+        assertEquals(5656408101725668452L, flags, "flag degli archi diversi da prima")
         assertEquals(SpeedModel.ORS, stats.speedModel)
         assertTrue(stats.delayEvents.isEmpty())
         for (e in 0 until graph.edgeCount) {
