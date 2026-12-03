@@ -309,4 +309,33 @@ class BarrierEdgeTest {
             assertTrue(file.readLines()[1].contains("\tnessuna nel Paese\t"), file.readLines()[1])
         }
     }
+
+    /**
+     * La N 9 vietata ai camion fra a e b e poi interrotta in c (come una corsia delle auto che finisce al
+     * confine, dove il grafo del Paese è tagliato): «strada interrotta», e nel rapporto viene dopo le
+     * deviazioni trovate e dopo quelle senza strada entro l'ora.
+     */
+    @Test
+    fun `a banned road cut at the edge of the graph is told apart and listed last`() {
+        val dir = Files.createTempDirectory("nme-barrier-k").toFile().also { it.deleteOnExit() }
+        val n9 = mapOf("highway" to "trunk", "ref" to "N 9")
+        val nodes = listOf(Triple(0L, 47.0, 10.0), Triple(1L, 47.0, 10.01), Triple(2L, 47.0, 10.02), Triple(3L, 47.0, 10.03), Triple(10L, 47.01, 10.01))
+        val ways = listOf(
+            OsmWay(1, n9, longArrayOf(0, 1)), OsmWay(2, n9 + ("hgv" to "no"), longArrayOf(1, 2)), OsmWay(3, n9, longArrayOf(2, 3)),
+            OsmWay(4, mapOf("highway" to "residential"), longArrayOf(1, 10)),
+        )
+        val (built, stats) = build(dir, nodes, ways)
+        val cut = built.use { rg -> DetourScan.run(rg, stats.truckBlocks).single() }
+        assertTrue(cut.through && cut.detourM.isNaN(), "nessuna strada del camion: ${cut.detourM}")
+        assertEquals(DetourScan.Miss.CUT, cut.miss)
+        // l'ordine del rapporto: le deviazioni trovate (dalla più lunga), poi per motivo, i confini in fondo
+        fun block(id: Long) = TruckBlock(TruckBlock.Kind.ACCESS, id, 47.0, 10.0, "primary", "N 1", "hgv=no", 0, 1, 100.0)
+        val rows = listOf(
+            cut,
+            DetourScan.Result(block(11), Double.NaN, Double.NaN, 100.0, miss = DetourScan.Miss.LIMIT),
+            DetourScan.Result(block(12), 3000.0, 200.0, 100.0),
+            DetourScan.Result(block(13), 9000.0, 600.0, 100.0),
+        )
+        assertEquals(listOf(13L, 12L, 11L, 2L), DetourScan.reported(rows).map { it.block.osmId })
+    }
 }

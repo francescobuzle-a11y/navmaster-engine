@@ -59,6 +59,11 @@ object DetourScan {
         UNREACHABLE("nessuna nel Paese"),
         /** Seguendo la strada non si trova dove il camion la lascia o dove la riprende. */
         NO_POINTS("uscita o rientro non trovati"),
+        /**
+         * Come [NO_POINTS], ma la strada finisce nel grafo: quasi sempre un confine (le corsie delle auto alla
+         * dogana di Vaalimaa, il ponte di Kipoi), dove la deviazione passa dal Paese vicino.
+         */
+        CUT("strada interrotta (confine o fine dei dati)"),
     }
 
     /** Il tratto di un punto chiuso: dove il camion lascia e riprende la strada principale ([found]: la strada trovata fra i due). */
@@ -82,8 +87,11 @@ object DetourScan {
     /** I pezzi del nome di un arco («Rue de Bous, N 28»), come li scrive l'import. */
     private fun parts(name: String): List<String> = if (name.isEmpty()) emptyList() else name.split(", ")
 
-    /** I punti trovati da una parte del punto chiuso: nodo → metri dell'auto dal punto chiuso; [deadEnd]: nessun arco dell'auto. */
-    private class Side(val points: IntDoubleHashMap, val deadEnd: Boolean)
+    /**
+     * I punti trovati da una parte del punto chiuso: nodo → metri dell'auto dal punto chiuso; [deadEnd]: nessun
+     * arco dell'auto dal punto chiuso; [cut]: la camminata è arrivata dove la strada dell'auto finisce.
+     */
+    private class Side(val points: IntDoubleHashMap, val deadEnd: Boolean, val cut: Boolean)
 
     private class Scan(val graph: BaseGraph, val truck: Weighting, val car: Weighting) {
         val it = graph.createEdgeIterator()
@@ -132,7 +140,7 @@ object DetourScan {
             val heap = PriorityQueue<DoubleArray>(compareBy { it[0] })
             dist.put(start, 0.0); inEdge.put(start, startEdge); open.put(start, 0.0)
             heap.add(doubleArrayOf(0.0, start.toDouble()))
-            var deadEnd = false
+            var deadEnd = false; var cut = false
             while (heap.isNotEmpty() && done.size() < WALK_NODES) {
                 val top = heap.poll()
                 val node = top[1].toInt()
@@ -150,7 +158,7 @@ object DetourScan {
                     any = true
                     if (road.isNotEmpty() && parts(it.name).any { p -> p in road }) same = true
                 }
-                if (!any && node == start) deadEnd = true
+                if (!any) { if (node == start) deadEnd = true else cut = true }
                 it.setBaseNode(node)
                 while (it.next()) {
                     if (it.edge == from || it.adjNode == node || car.edgeWeight(it, upstream).isInfinite()) continue
@@ -164,7 +172,7 @@ object DetourScan {
                     }
                 }
             }
-            return Side(points, deadEnd)
+            return Side(points, deadEnd, cut)
         }
 
         /** Perché l'ultima [search] non ha trovato la strada. */
@@ -246,7 +254,8 @@ object DetourScan {
                     stretch = StretchKey(b.kind, from, to, true))
                 continue
             }
-            val miss = if (sides) scan.miss else Miss.NO_POINTS
+            val miss = if (sides) scan.miss
+                else if ((up.points.isEmpty && up.cut) || (down.points.isEmpty && down.cut)) Miss.CUT else Miss.NO_POINTS
             // nessun incrocio di uscita o di rientro distinto (un anello piccolo attorno al punto chiuso):
             // la strada del camion fra i due capi del punto chiuso, anche tornando indietro
             val direct = scan.search(IntDoubleHashMap().apply { put(b.from, 0.0) }, IntDoubleHashMap().apply { put(b.to, 0.0) })
@@ -273,12 +282,14 @@ object DetourScan {
 
     /**
      * Le righe del rapporto: tutte le barriere chiuse al camion e le way vietate con più di
-     * [ACCESS_MIN_EXTRA_M] in più (o senza strada), dalla deviazione più lunga; mai i punti in fondo a
-     * una strada senza uscita.
+     * [ACCESS_MIN_EXTRA_M] in più (o senza strada); mai i punti in fondo a una strada senza uscita. Prima
+     * le deviazioni trovate, dalla più lunga; poi quelle senza strada, per motivo ([Miss], i confini in
+     * fondo); ultime quelle non cercate.
      */
     fun reported(results: List<Result>): List<Result> =
         results.filter { it.through && (it.block.kind == TruckBlock.Kind.BARRIER || !it.searched || it.extraM >= ACCESS_MIN_EXTRA_M) }
-            .sortedByDescending { it.extraM }
+            .sortedWith(compareBy<Result> { r -> if (!r.searched) Miss.entries.size + 1 else if (r.detourM.isNaN()) 1 + (r.miss ?: Miss.LIMIT).ordinal else 0 }
+                .thenByDescending { r -> r.extraM })
 
     /**
      * Le righe del rapporto raggruppate per tratto: le way vietate di fila con gli stessi punti d'uscita e
