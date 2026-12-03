@@ -213,12 +213,27 @@ object DetourScan {
         results.filter { it.through && (it.block.kind == TruckBlock.Kind.BARRIER || !it.searched || it.extraM >= ACCESS_MIN_EXTRA_M) }
             .sortedByDescending { it.extraM }
 
-    /** Il rapporto come TSV (una riga d'intestazione), con il collegamento all'oggetto OSM. */
+    /**
+     * Le righe del rapporto raggruppate per tratto: le way vietate di fila con gli stessi punti d'uscita e
+     * di rientro del camion sono un tratto solo (la N 17 a Diekirch: 11 way, una deviazione). Il primo di
+     * ogni gruppo è la way più lunga; i gruppi nell'ordine di [reported].
+     */
+    fun stretches(results: List<Result>): List<List<Result>> {
+        val groups = LinkedHashMap<Any, MutableList<Result>>()
+        for (r in reported(results)) {
+            val key: Any = if (r.searched && !r.detourM.isNaN() && r.fromNode >= 0 && r.toNode >= 0) Triple(r.block.kind, r.fromNode, r.toNode) else r
+            groups.getOrPut(key) { ArrayList() } += r
+        }
+        return groups.values.map { g -> g.sortedByDescending { it.block.lengthM } }
+    }
+
+    /** Il rapporto come TSV (una riga d'intestazione, una riga per tratto), con il collegamento all'oggetto OSM e le altre way del tratto. */
     fun write(file: File, results: List<Result>) {
         file.parentFile?.mkdirs()
         file.bufferedWriter().use { w ->
-            w.write("tipo\tosm\tstrada\tclasse\tcausa\tstrada_auto_km\tdeviazione_camion_km\tdeviazione_camion_min\tlat\tlon\tmappa\n")
-            for (r in reported(results)) {
+            w.write("tipo\tosm\tstrada\tclasse\tcausa\tstrada_auto_km\tdeviazione_camion_km\tdeviazione_camion_min\tlat\tlon\tmappa\taltre_way\n")
+            for (g in stretches(results)) {
+                val r = g.first()
                 val b = r.block
                 val type = if (b.kind == TruckBlock.Kind.BARRIER) "node" else "way"
                 w.write(listOf(
@@ -230,6 +245,7 @@ object DetourScan {
                     if (r.detourS.isNaN()) "" else "%.1f".format(java.util.Locale.ROOT, r.detourS / 60),
                     "%.6f".format(java.util.Locale.ROOT, b.lat), "%.6f".format(java.util.Locale.ROOT, b.lon),
                     "https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=18/%.6f/%.6f".format(java.util.Locale.ROOT, b.lat, b.lon, b.lat, b.lon),
+                    g.drop(1).joinToString(",") { it.block.osmId.toString() },
                 ).joinToString("\t"))
                 w.write("\n")
             }

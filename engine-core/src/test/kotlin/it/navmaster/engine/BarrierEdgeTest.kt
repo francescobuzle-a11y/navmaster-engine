@@ -225,6 +225,12 @@ class BarrierEdgeTest {
             val gate = results.single { it.block.kind == TruckBlock.Kind.BARRIER }
             assertTrue(!gate.through, "la sbarra in fondo alla strada senza uscita non è un passaggio")
             assertTrue(DetourScan.reported(results).none { it.block.kind == TruckBlock.Kind.BARRIER })
+            // le due way vietate di fila sono un tratto solo nel rapporto
+            val file = java.io.File(dir, "catena.tsv")
+            DetourScan.write(file, results)
+            val lines = file.readLines()
+            assertEquals(2, lines.size, lines.joinToString("\n"))
+            assertTrue(lines[1].endsWith("\t12") || lines[1].endsWith("\t13"), lines[1])
         }
     }
 }

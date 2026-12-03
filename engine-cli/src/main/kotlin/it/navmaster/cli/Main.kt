@@ -219,15 +219,17 @@ private fun importGraph(args: List<String>) {
         opt(args, "report")?.let { path ->
             val t0 = System.currentTimeMillis()
             val results = DetourScan.run(it, stats.truckBlocks)
-            val shown = DetourScan.reported(results)
+            val shown = DetourScan.stretches(results)
             DetourScan.write(File(path), results)
-            println("camion, deviazioni: %,d righe nel rapporto %s (%.1f s)".format(shown.size, path, (System.currentTimeMillis() - t0) / 1000.0))
-            for (r in shown.take(25)) {
+            println("camion, deviazioni: %,d tratti nel rapporto %s (%,d punti, %.1f s)".format(shown.size, path, shown.sumOf { g -> g.size }, (System.currentTimeMillis() - t0) / 1000.0))
+            for (g in shown.take(25)) {
+                val r = g.first()
                 val b = r.block
                 println("  %s %s/%d %s (%s) %s: auto %.1f km, camion %s".format(
                     if (b.kind == TruckBlock.Kind.BARRIER) "barriera" else "divieto",
                     if (b.kind == TruckBlock.Kind.BARRIER) "node" else "way", b.osmId, b.road, b.highway, b.cause,
-                    r.carM / 1000, if (!r.searched) "non cercata" else if (r.detourM.isNaN()) "nessuna strada entro 60 min" else "%.1f km, %.0f min".format(r.detourM / 1000, r.detourS / 60)))
+                    r.carM / 1000, if (!r.searched) "non cercata" else if (r.detourM.isNaN()) "nessuna strada entro 60 min" else "%.1f km, %.0f min".format(r.detourM / 1000, r.detourS / 60)) +
+                    if (g.size > 1) " (+${g.size - 1} way del tratto)" else "")
             }
         }
         println("bbox: ${it.graph.bounds}")
