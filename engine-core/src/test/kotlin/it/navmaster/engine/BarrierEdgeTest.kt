@@ -233,4 +233,80 @@ class BarrierEdgeTest {
             assertTrue(lines[1].endsWith("\t12") || lines[1].endsWith("\t13"), lines[1])
         }
     }
+
+    /** Un grafo di prova coi nodi [nodes] (id, lat, lon) e le way [ways], auto e camion col modello NAVMASTER. */
+    private fun build(dir: java.io.File, nodeList: List<Triple<Long, Double, Double>>, wayList: List<OsmWay>) =
+        RoutingGraph.build(object : OsmSource {
+            override val nodeCount get() = nodeList.size.toLong()
+            override val wayCount get() = wayList.size.toLong()
+            override fun read(sink: OsmSink, nodes: Boolean, ways: Boolean, relations: Boolean) {
+                if (nodes) for ((id, lat, lon) in nodeList) sink.node(id, lat, lon, null)
+                if (ways) for (w in wayList) sink.way(w)
+            }
+        }, dir, listOf(
+            CarProfile(VehicleProfileOptions(useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR")),
+            HgvProfile(VehicleProfileOptions(maximumGradeLevel = 1, useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR")),
+        ))
+
+    /**
+     * La N 9 vietata ai camion per ~15 km (20 way di fila, con due stradine laterali in mezzo), più dei
+     * 10 km della camminata: la vecchia A1 Panoramica (26 km vietati) finiva tutta in «nessuna entro 60 min»
+     * perché da un capo non si arrivava all'altro. La deviazione b–p–q–v si trova, ed è un tratto solo.
+     */
+    @Test
+    fun `the detour check follows banned stretches longer than its walk`() {
+        val dir = Files.createTempDirectory("nme-barrier-l").toFile().also { it.deleteOnExit() }
+        val n9 = mapOf("highway" to "primary", "ref" to "N 9")
+        // 0..24 sulla N 9 ogni 0,01° (~760 m); vietata da 2 a 22
+        val nodes = (0..24).map { i -> Triple(i.toLong(), 47.0, 10.0 + 0.01 * i) } + listOf(
+            Triple(100L, 47.02, 10.02), Triple(101L, 47.02, 10.22),   // la deviazione a nord, da 2 a 22
+            Triple(102L, 46.99, 10.08), Triple(103L, 46.99, 10.15),   // stradine senza uscita in 8 e 15
+        )
+        val ways = (0 until 24).map { i -> OsmWay(1000L + i, if (i in 2 until 22) n9 + ("hgv" to "no") else n9, longArrayOf(i.toLong(), i + 1L)) } + listOf(
+            OsmWay(20, mapOf("highway" to "secondary"), longArrayOf(2, 100, 101, 22)),
+            OsmWay(21, mapOf("highway" to "residential"), longArrayOf(8, 102)),
+            OsmWay(22, mapOf("highway" to "residential"), longArrayOf(15, 103)),
+        )
+        val (built, stats) = build(dir, nodes, ways)
+        built.use { rg ->
+            val results = DetourScan.run(rg, stats.truckBlocks)
+            val banned = results.filter { it.block.kind == TruckBlock.Kind.ACCESS }
+            assertEquals(20, banned.size)
+            for (r in banned) {
+                // da 2 a 22 per l'auto ~15,2 km; il camion per la secondaria ~19,6 km
+                assertEquals(15200.0, r.carM, 300.0, "la strada dell'auto per la way ${r.block.osmId}")
+                assertEquals(19600.0, r.detourM, 600.0, "la deviazione del camion per la way ${r.block.osmId}")
+            }
+            val file = java.io.File(dir, "lunga.tsv")
+            DetourScan.write(file, results)
+            val lines = file.readLines()
+            assertEquals(2, lines.size, lines.joinToString("\n"))
+            assertEquals(19, lines[1].substringAfterLast('\t').split(',').size, lines[1])
+        }
+    }
+
+    /**
+     * La N 9 vietata ai camion fra a e c senza un'altra strada nel grafo (come al confine, dove la
+     * deviazione passa dal Paese vicino): il rapporto dice «nessuna nel Paese», non «entro 60 min».
+     */
+    @Test
+    fun `the report tells a stretch with no truck road in the country`() {
+        val dir = Files.createTempDirectory("nme-barrier-u").toFile().also { it.deleteOnExit() }
+        val n9 = mapOf("highway" to "primary", "ref" to "N 9")
+        val nodes = listOf(Triple(0L, 47.0, 10.0), Triple(1L, 47.0, 10.01), Triple(2L, 47.0, 10.02), Triple(3L, 47.0, 10.03),
+            Triple(4L, 47.0, 10.04), Triple(10L, 47.01, 10.01), Triple(11L, 47.01, 10.03))
+        val ways = listOf(
+            OsmWay(1, n9, longArrayOf(0, 1)), OsmWay(2, n9 + ("hgv" to "no"), longArrayOf(1, 2, 3)), OsmWay(3, n9, longArrayOf(3, 4)),
+            OsmWay(4, mapOf("highway" to "residential"), longArrayOf(1, 10)), OsmWay(5, mapOf("highway" to "residential"), longArrayOf(3, 11)),
+        )
+        val (built, stats) = build(dir, nodes, ways)
+        built.use { rg ->
+            val r = DetourScan.run(rg, stats.truckBlocks).single()
+            assertTrue(r.detourM.isNaN() && r.through, "nessuna strada del camion: ${r.detourM}")
+            assertEquals(DetourScan.Miss.UNREACHABLE, r.miss)
+            val file = java.io.File(dir, "confine.tsv")
+            DetourScan.write(file, listOf(r))
+            assertTrue(file.readLines()[1].contains("\tnessuna nel Paese\t"), file.readLines()[1])
+        }
+    }
 }

@@ -7,6 +7,7 @@ import it.navmaster.engine.RoutingGraph
 import it.navmaster.engine.osm.TruckBlock
 import it.navmaster.engine.profile.CarProfile
 import it.navmaster.engine.storage.BaseGraph
+import it.navmaster.engine.util.DistanceCalc
 import it.navmaster.engine.weighting.Weighting
 import it.navmaster.engine.weighting.WeightingFactory
 import it.navmaster.engine.weighting.WeightingMethod
@@ -27,8 +28,11 @@ import java.util.PriorityQueue
  * arrivarci da un'altra strada e continuare sulla principale (in avanti). Si seguono tutti i rami: le
  * catene di way vietate (la N 28 fra Bous e Oetrange), le carreggiate separate, gli incroci in cui la
  * strada vietata continua da due parti (la N 10 sulla N 11 a Remich). Poi un Dijkstra sui nodi coi tempi
- * del camion da tutti i punti d'uscita al primo punto di rientro; la strada dell'auto è quella fra i due
- * punti trovati. Senza divieti di svolta né misure del mezzo: la deviazione è un limite inferiore di quella vera.
+ * del camion da tutti i punti d'uscita al primo punto di rientro (A*, verso il rientro più vicino in linea
+ * d'aria); la strada dell'auto è quella fra i due punti trovati. Le catene lunghe si seguono tutte: i
+ * [WALK_M] contano solo sugli archi aperti al camion (la vecchia A1 Panoramica, 26 km vietati, prima finiva
+ * tutta in «nessuna entro 60 min»). Senza divieti di svolta né misure del mezzo: la deviazione è un limite
+ * inferiore di quella vera.
  */
 object DetourScan {
     /**
@@ -38,17 +42,37 @@ object DetourScan {
      */
     class Result(val block: TruckBlock, val detourM: Double, val detourS: Double, val carM: Double, val searched: Boolean = true,
                  /** I nodi fra cui è stata cercata la strada del camion (dove lascia e dove riprende la strada principale). */
-                 val fromNode: Int = -1, val toNode: Int = -1, val through: Boolean = true) {
+                 val fromNode: Int = -1, val toNode: Int = -1, val through: Boolean = true,
+                 /** Perché non c'è la strada del camion ([detourM] NaN dopo la ricerca). */
+                 val miss: Miss? = null,
+                 /** Il tratto: i punti chiusi con la stessa chiave sono una riga sola del rapporto (null: una riga per sé). */
+                 val stretch: Any? = null) {
         /** I metri in più del camion rispetto alla strada dell'auto fra gli stessi due punti (+∞ senza strada, −1 non cercata). */
         val extraM: Double get() = if (!searched) -1.0 else if (detourM.isNaN()) Double.POSITIVE_INFINITY else detourM - carM
     }
+
+    /** Perché la strada del camion non c'è, come lo scrive il rapporto. */
+    enum class Miss(val label: String) {
+        /** Oltre un'ora di camion, o la ricerca troppo grande ([MAX_NODES]). */
+        LIMIT("nessuna entro 60 min"),
+        /** Il camion non arriva in nessun modo dove riprende la strada, nel grafo del Paese: un confine, un'isola, una zona chiusa. */
+        UNREACHABLE("nessuna nel Paese"),
+        /** Seguendo la strada non si trova dove il camion la lascia o dove la riprende. */
+        NO_POINTS("uscita o rientro non trovati"),
+    }
+
+    /** Il tratto di un punto chiuso: dove il camion lascia e riprende la strada principale ([found]: la strada trovata fra i due). */
+    private data class StretchKey(val kind: TruckBlock.Kind, val from: Int, val to: Int, val found: Boolean)
 
     /** Oltre un'ora di strada per il camion la deviazione non si cerca più. */
     const val MAX_SECONDS = 3600.0
     private const val MAX_NODES = 200_000
     /** Il tempo del rapporto per un Paese: oltre, i punti restanti non si cercano (la Germania ha migliaia di divieti). */
     const val BUDGET_MS = 15 * 60_000L
-    /** Quanto si segue la strada principale da ogni parte del punto chiuso per trovare dove il camion può scegliere. */
+    /**
+     * Quanto si segue la strada principale da ogni parte del punto chiuso per trovare dove il camion può
+     * scegliere, contando solo gli archi aperti al camion: una catena di way vietate si segue tutta.
+     */
     private const val WALK_M = 10_000.0
     /** I nodi visitati da ogni parte, al massimo (una rete di strade vietate). */
     private const val WALK_NODES = 2000
@@ -101,10 +125,12 @@ object DetourScan {
         fun side(start: Int, startEdge: Int, upstream: Boolean, road: Set<String>): Side {
             val points = IntDoubleHashMap()
             val dist = IntDoubleHashMap()
+            // i metri sugli archi aperti al camion: il limite della camminata
+            val open = IntDoubleHashMap()
             val inEdge = IntIntHashMap()
             val done = IntHashSet()
             val heap = PriorityQueue<DoubleArray>(compareBy { it[0] })
-            dist.put(start, 0.0); inEdge.put(start, startEdge)
+            dist.put(start, 0.0); inEdge.put(start, startEdge); open.put(start, 0.0)
             heap.add(doubleArrayOf(0.0, start.toDouble()))
             var deadEnd = false
             while (heap.isNotEmpty() && done.size() < WALK_NODES) {
@@ -114,7 +140,8 @@ object DetourScan {
                 val m = top[0]
                 val from = inEdge.get(node)
                 if (isPoint(node, from, upstream, road)) { points.put(node, m); continue }
-                if (m >= WALK_M) continue
+                val o = open.get(node)
+                if (o >= WALK_M) continue
                 // gli archi dell'auto nel senso della marcia; quelli della stessa strada, se ci sono
                 var same = false; var any = false
                 it.setBaseNode(node)
@@ -132,6 +159,7 @@ object DetourScan {
                     val nm = m + it.distance
                     if (!done.contains(adj) && nm < dist.getOrDefault(adj, Double.POSITIVE_INFINITY)) {
                         dist.put(adj, nm); inEdge.put(adj, it.edge)
+                        open.put(adj, o + if (truck.edgeWeight(it, upstream).isInfinite()) 0.0 else it.distance)
                         heap.add(doubleArrayOf(nm, adj.toDouble()))
                     }
                 }
@@ -139,21 +167,41 @@ object DetourScan {
             return Side(points, deadEnd)
         }
 
-        /** La strada più veloce del camion da uno dei [sources] al primo dei [targets]: (origine, arrivo, metri, secondi), o null. */
+        /** Perché l'ultima [search] non ha trovato la strada. */
+        var miss = Miss.UNREACHABLE
+
+        /**
+         * La strada più veloce del camion da uno dei [sources] al primo dei [targets]: (origine, arrivo, metri,
+         * secondi), o null ([miss] dice perché). A*: la stima è il tempo in linea d'aria fino al rientro più
+         * vicino alla velocità massima del camion (ammissibile e consistente, quindi la strada è la più veloce).
+         */
         fun search(sources: IntDoubleHashMap, targets: IntDoubleHashMap): DoubleArray? {
+            val tLat = DoubleArray(targets.size()); val tLon = DoubleArray(targets.size())
+            var k = 0
+            for (c in targets) { tLat[k] = graph.lat(c.key); tLon[k] = graph.lon(c.key); k++ }
+            val hs = IntDoubleHashMap()
+            fun h(n: Int): Double {
+                if (hs.containsKey(n)) return hs.get(n)
+                val la = graph.lat(n); val lo = graph.lon(n)
+                var d = Double.POSITIVE_INFINITY
+                for (i in tLat.indices) d = minOf(d, DistanceCalc.haversine(la, lo, tLat[i], tLon[i]))
+                return truck.minWeight(d).also { v -> hs.put(n, v) }
+            }
             val time = IntDoubleHashMap(); val dist = IntDoubleHashMap(); val origin = IntIntHashMap()
             val heap = PriorityQueue<DoubleArray>(compareBy { it[0] })
             for (c in sources) {
                 time.put(c.key, 0.0); dist.put(c.key, 0.0); origin.put(c.key, c.key)
-                heap.add(doubleArrayOf(0.0, c.key.toDouble()))
+                heap.add(doubleArrayOf(h(c.key), c.key.toDouble()))
             }
             val settled = IntHashSet()
-            while (heap.isNotEmpty() && settled.size() < MAX_NODES) {
+            while (heap.isNotEmpty()) {
+                if (settled.size() >= MAX_NODES) { miss = Miss.LIMIT; return null }
                 val top = heap.poll()
                 val node = top[1].toInt()
                 if (!settled.add(node)) continue
-                val t = top[0]
-                if (t > MAX_SECONDS) return null
+                // la stima non supera mai il tempo vero: oltre l'ora qui, oltre l'ora ogni strada che resta
+                if (top[0] > MAX_SECONDS) { miss = Miss.LIMIT; return null }
+                val t = time.get(node)
                 if (targets.containsKey(node)) return doubleArrayOf(origin.get(node).toDouble(), node.toDouble(), dist.get(node), t)
                 it.setBaseNode(node)
                 while (it.next()) {
@@ -164,10 +212,11 @@ object DetourScan {
                     val nt = t + w
                     if (nt < time.getOrDefault(adj, Double.POSITIVE_INFINITY)) {
                         time.put(adj, nt); dist.put(adj, dist.get(node) + it.distance); origin.put(adj, origin.get(node))
-                        heap.add(doubleArrayOf(nt, adj.toDouble()))
+                        heap.add(doubleArrayOf(nt + h(adj), adj.toDouble()))
                     }
                 }
             }
+            miss = Miss.UNREACHABLE
             return null
         }
     }
@@ -189,20 +238,38 @@ object DetourScan {
             // un nodo da tutte e due le parti (la strada vietata gira attorno): né uscita né rientro
             val both = up.points.keys().filter { c -> down.points.containsKey(c.value) }.map { c -> c.value }
             for (n in both) { up.points.remove(n); down.points.remove(n) }
-            val found = if (up.points.isEmpty || down.points.isEmpty) null else scan.search(up.points, down.points)
+            val sides = !up.points.isEmpty && !down.points.isEmpty
+            val found = if (sides) scan.search(up.points, down.points) else null
             if (found != null) {
                 val from = found[0].toInt(); val to = found[1].toInt()
-                out += Result(b, found[2], found[3], up.points.get(from) + b.lengthM + down.points.get(to), fromNode = from, toNode = to)
+                out += Result(b, found[2], found[3], up.points.get(from) + b.lengthM + down.points.get(to), fromNode = from, toNode = to,
+                    stretch = StretchKey(b.kind, from, to, true))
                 continue
             }
+            val miss = if (sides) scan.miss else Miss.NO_POINTS
             // nessun incrocio di uscita o di rientro distinto (un anello piccolo attorno al punto chiuso):
             // la strada del camion fra i due capi del punto chiuso, anche tornando indietro
             val direct = scan.search(IntDoubleHashMap().apply { put(b.from, 0.0) }, IntDoubleHashMap().apply { put(b.to, 0.0) })
-            out += if (direct != null) Result(b, direct[2], direct[3], b.lengthM, fromNode = b.from, toNode = b.to)
-                else Result(b, Double.NaN, Double.NaN, b.lengthM, fromNode = b.from, toNode = b.to)
+            out += if (direct != null) Result(b, direct[2], direct[3], b.lengthM, fromNode = b.from, toNode = b.to, stretch = StretchKey(b.kind, b.from, b.to, true))
+                else if (sides) {
+                    // senza strada: il tratto sono i punti più vicini d'uscita e di rientro (le way di una catena hanno gli stessi)
+                    val from = nearest(up.points); val to = nearest(down.points)
+                    Result(b, Double.NaN, Double.NaN, up.points.get(from) + b.lengthM + down.points.get(to), fromNode = from, toNode = to,
+                        miss = miss, stretch = StretchKey(b.kind, from, to, false))
+                } else Result(b, Double.NaN, Double.NaN, b.lengthM, fromNode = b.from, toNode = b.to, miss = miss)
         }
         return out
     }
+
+    /** Il punto più vicino (a pari metri il nodo più basso, perché ogni way di una catena scelga lo stesso). */
+    private fun nearest(points: IntDoubleHashMap): Int {
+        var best = -1; var bm = Double.POSITIVE_INFINITY
+        for (c in points) if (c.value < bm || (c.value == bm && c.key < best)) { best = c.key; bm = c.value }
+        return best
+    }
+
+    /** La deviazione come la scrive il rapporto quando non è un numero: non cercata, o perché non c'è; null se c'è. */
+    fun missText(r: Result): String? = if (!r.searched) "non cercata" else if (r.detourM.isNaN()) (r.miss ?: Miss.LIMIT).label else null
 
     /**
      * Le righe del rapporto: tutte le barriere chiuse al camion e le way vietate con più di
@@ -221,8 +288,7 @@ object DetourScan {
     fun stretches(results: List<Result>): List<List<Result>> {
         val groups = LinkedHashMap<Any, MutableList<Result>>()
         for (r in reported(results)) {
-            val key: Any = if (r.searched && !r.detourM.isNaN() && r.fromNode >= 0 && r.toNode >= 0) Triple(r.block.kind, r.fromNode, r.toNode) else r
-            groups.getOrPut(key) { ArrayList() } += r
+            groups.getOrPut(r.stretch ?: r) { ArrayList() } += r
         }
         return groups.values.map { g -> g.sortedByDescending { it.block.lengthM } }
     }
@@ -241,7 +307,7 @@ object DetourScan {
                     "https://www.openstreetmap.org/$type/${b.osmId}",
                     b.road.replace('\t', ' '), b.highway, b.cause.replace('\t', ' '),
                     "%.2f".format(java.util.Locale.ROOT, r.carM / 1000),
-                    if (!r.searched) "non cercata" else if (r.detourM.isNaN()) "nessuna entro 60 min" else "%.2f".format(java.util.Locale.ROOT, r.detourM / 1000),
+                    missText(r) ?: "%.2f".format(java.util.Locale.ROOT, r.detourM / 1000),
                     if (r.detourS.isNaN()) "" else "%.1f".format(java.util.Locale.ROOT, r.detourS / 60),
                     "%.6f".format(java.util.Locale.ROOT, b.lat), "%.6f".format(java.util.Locale.ROOT, b.lon),
                     "https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=18/%.6f/%.6f".format(java.util.Locale.ROOT, b.lat, b.lon, b.lat, b.lon),

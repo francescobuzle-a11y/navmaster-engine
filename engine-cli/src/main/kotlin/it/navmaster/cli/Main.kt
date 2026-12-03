@@ -222,13 +222,16 @@ private fun importGraph(args: List<String>) {
             val shown = DetourScan.stretches(results)
             DetourScan.write(File(path), results)
             println("camion, deviazioni: %,d tratti nel rapporto %s (%,d punti, %.1f s)".format(shown.size, path, shown.sumOf { g -> g.size }, (System.currentTimeMillis() - t0) / 1000.0))
+            // i tratti senza la strada del camion, per motivo (nessuna nel Paese: di solito un confine)
+            shown.mapNotNull { g -> DetourScan.missText(g.first()) }.groupingBy { m -> m }.eachCount().takeIf { m -> m.isNotEmpty() }
+                ?.let { m -> println("camion, tratti senza deviazione: " + m.entries.joinToString { e -> "${e.value} ${e.key}" }) }
             for (g in shown.take(25)) {
                 val r = g.first()
                 val b = r.block
                 println("  %s %s/%d %s (%s) %s: auto %.1f km, camion %s".format(
                     if (b.kind == TruckBlock.Kind.BARRIER) "barriera" else "divieto",
                     if (b.kind == TruckBlock.Kind.BARRIER) "node" else "way", b.osmId, b.road, b.highway, b.cause,
-                    r.carM / 1000, if (!r.searched) "non cercata" else if (r.detourM.isNaN()) "nessuna strada entro 60 min" else "%.1f km, %.0f min".format(r.detourM / 1000, r.detourS / 60)) +
+                    r.carM / 1000, DetourScan.missText(r) ?: "%.1f km, %.0f min".format(r.detourM / 1000, r.detourS / 60)) +
                     if (g.size > 1) " (+${g.size - 1} way del tratto)" else "")
             }
         }
