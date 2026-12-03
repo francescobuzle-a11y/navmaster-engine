@@ -175,4 +175,56 @@ class BarrierEdgeTest {
             assertTrue(lines[1].contains("openstreetmap.org/"))
         }
     }
+
+    /**
+     * La N 9 da z a g, vietata ai camion fra b e d in due way di fila (catena); una stradina senza uscita in b,
+     * una deviazione secondaria a–f–e, e una sbarra chiusa in fondo a una primaria senza uscita (e–h).
+     * Coi dati veri del Lussemburgo, prima, il controllo partiva e arrivava dentro la catena (o all'imbocco
+     * di una via senza uscita) e non trovava mai la strada del camion.
+     */
+    @Test
+    fun `the detour check crosses chains of banned ways and skips dead ends`() {
+        val dir = Files.createTempDirectory("nme-barrier-c").toFile().also { it.deleteOnExit() }
+        val n9 = mapOf("highway" to "primary", "ref" to "N 9")
+        val area = object : OsmSource {
+            val nodes = listOf(Triple(100L, 47.0, 9.99), Triple(1L, 47.0, 10.0), Triple(2L, 47.0, 10.01), Triple(3L, 47.0, 10.02),
+                Triple(4L, 47.0, 10.03), Triple(5L, 47.0, 10.04), Triple(6L, 47.0, 10.05), Triple(7L, 47.01, 10.02),
+                Triple(8L, 46.995, 10.01), Triple(9L, 46.99, 10.04))
+            val ways = listOf(
+                OsmWay(10, n9, longArrayOf(100, 1)),                         // z–a
+                OsmWay(11, n9, longArrayOf(1, 2)),                           // a–b
+                OsmWay(12, n9 + ("hgv" to "no"), longArrayOf(2, 3)),         // b–c vietata
+                OsmWay(13, n9 + ("hgv" to "no"), longArrayOf(3, 4)),         // c–d vietata
+                OsmWay(14, n9, longArrayOf(4, 5)),                           // d–e
+                OsmWay(15, n9, longArrayOf(5, 6)),                           // e–g
+                OsmWay(20, mapOf("highway" to "secondary"), longArrayOf(1, 7, 5)),            // a–f–e
+                OsmWay(21, mapOf("highway" to "residential", "name" to "Rue X"), longArrayOf(2, 8)), // stradina in b
+                OsmWay(30, mapOf("highway" to "primary", "ref" to "N 99"), longArrayOf(5, 9)),     // e–h, sbarra in h
+            )
+            override val nodeCount get() = nodes.size.toLong()
+            override val wayCount get() = ways.size.toLong()
+            override fun read(sink: OsmSink, nodes: Boolean, ways: Boolean, relations: Boolean) {
+                if (nodes) for ((id, lat, lon) in this.nodes) sink.node(id, lat, lon, if (id == 9L) mapOf("barrier" to "lift_gate", "access" to "no") else null)
+                if (ways) for (w in this.ways) sink.way(w)
+            }
+        }
+        val profiles = listOf(
+            CarProfile(VehicleProfileOptions(useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR")),
+            HgvProfile(VehicleProfileOptions(maximumGradeLevel = 1, useAcceleration = false, blockFords = false, speedModel = SpeedModel.NAVMASTER, country = "FR")),
+        )
+        val (built, stats) = RoutingGraph.build(area, dir, profiles)
+        built.use { rg ->
+            val results = DetourScan.run(rg, stats.truckBlocks)
+            for (r in results) println("catena: ${r.block.kind} ${r.block.osmId} auto %.0f m, camion %.0f m, passaggio ${r.through}".format(r.carM, r.detourM))
+            for (id in listOf(12L, 13L)) {
+                val r = results.single { it.block.kind == TruckBlock.Kind.ACCESS && it.block.osmId == id }
+                // da b (dove il camion può ancora girare) a e (dove rientra sulla N 9): ~2,3 km per l'auto
+                assertEquals(2280.0, r.carM, 150.0, "la strada dell'auto per la way $id")
+                assertTrue(r.detourM > r.carM && r.detourM < 6000, "la deviazione del camion per la way $id: ${r.detourM}")
+            }
+            val gate = results.single { it.block.kind == TruckBlock.Kind.BARRIER }
+            assertTrue(!gate.through, "la sbarra in fondo alla strada senza uscita non è un passaggio")
+            assertTrue(DetourScan.reported(results).none { it.block.kind == TruckBlock.Kind.BARRIER })
+        }
+    }
 }
