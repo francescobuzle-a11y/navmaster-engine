@@ -209,6 +209,14 @@ class OsmGraphImporter(
     /** A timed or weighted lorries' overtaking ban with a rule that forbids ("no @ …"), in the guidance's conditional string. */
     private val TIMED_HGV_BAN = Regex("""overtaking:hgv(:forward|:backward)?:conditional=[^\x1e]*\bno\s*@""")
     private val controlNodes = LongIntHashMap()  // id OSM → codice di NodeDelays.classify
+    /** OSM ids of the mini-roundabouts (`highway=mini_roundabout`) on the roads taken (any speed model). */
+    private val miniRoundaboutIds = com.carrotsearch.hppc.LongHashSet()
+
+    /**
+     * After [import]: the graph nodes that are a mini-roundabout (only junctions: a mini-roundabout
+     * in the middle of a way is no junction), for [it.navmaster.engine.storage.MiniRoundabouts].
+     */
+    var miniRoundabouts: IntArray = IntArray(0); private set
     /** Sensi d'arco (arco·2 + 0 avanti, + 1 indietro) con uno stop, una precedenza o un semaforo entro 30 m dal capo d'arrivo. */
     private val nearEnd = java.util.BitSet()
     private val delayEvents = IntArray(NodeDelays.Control.entries.size)
@@ -263,6 +271,7 @@ class OsmGraphImporter(
                 else -> if (e.device < 0 || !cameraNodes.contains(e.device)) (at(e.device) ?: at(e.from))?.let { points.add(it[0], it[1], e.type, e.maxspeed, -1) }
             }
         }
+        miniRoundabouts = miniRoundaboutIds.mapNotNull { c -> towers.getOrDefault(c.value, -1).takeIf { it >= 0 } }.sorted().toIntArray()
         var appliedRestrictions = 0
         if (turnCosts != null) {
             val applier = TurnRestrictionApplier(graph, encoding, turnCosts)
@@ -365,6 +374,7 @@ class OsmGraphImporter(
             val use = nodeUse.getOrDefault(id, 0)
             if (use == 0) return
             if (nodeDelays && tags != null) NodeDelays.classify(tags).let { if (it != 0) controlNodes.put(id, it) }
+            if (tags != null && tags["highway"] == "mini_roundabout") miniRoundaboutIds.add(id)
             var isBarrier = false
             if (tags != null && options.tollNodes) {
                 if (tags["barrier"] == "toll_booth") tollBooths.add(id)

@@ -67,12 +67,22 @@ class InstructionsBuilder(
      * terreno): l'auto dei grafi NAVMASTER e i grafi ORS restano come in GraphHopper (uguaglianza esatta).
      */
     navmasterSpeeds: Boolean = false,
+    /**
+     * The nodes that are a mini-roundabout, sorted ([it.navmaster.engine.RoutingGraph.miniRoundabouts]):
+     * a roundabout drawn as one point. Passed through, it is a roundabout with its exit ("Entra nella
+     * rotatoria e prendi la prima uscita"), not a turn: GraphHopper and ORS knew only the rings of
+     * ways (`junction=roundabout`), and the voice said "Gira a destra" at the roundabout of Roverbella.
+     */
+    private val miniRoundabouts: IntArray = IntArray(0),
+    /** Traffic on the left ([LEFT_HAND_TRAFFIC]): a mini-roundabout's exits are counted clockwise. */
+    private val leftHandTraffic: Boolean = false,
 ) {
     /** La tolleranza delle velocità: grafo NAVMASTER e camion. */
     private val navmasterSpeeds = navmasterSpeeds && profile.profile.name == TERRAIN_PROFILE
     private val sh = encoding.shared
     private val outIt = graph.createEdgeIterator()
     private val tmpIt = graph.createEdgeIterator()
+    private val miniIt = graph.createEdgeIterator()
 
     fun build(path: RoutePath): List<Instruction> {
         val ways = ArrayList<Instruction>()
@@ -92,6 +102,7 @@ class InstructionsBuilder(
         var prevInstructionPrevOrientation = Double.NaN
         var prevInstructionName: String? = null
         var prevNode = -1
+        var miniExitNow = 0
         var prevLat = 0.0; var prevLon = 0.0
         var doublePrevLat = 0.0; var doublePrevLon = 0.0
 
@@ -150,6 +161,20 @@ class InstructionsBuilder(
                 // fork ORS: dopo la rotatoria un'istruzione CONTINUE con il nome della strada d'uscita
                 val cont = Instruction(Sign.CONTINUE_ON_STREET, name)
                 prevInstruction = cont; ways.add(cont)
+            } else if (prevEdge != null && prevName != null && miniExit(prevEdge!!, edge, baseNode).also { miniExitNow = it } > 0) {
+                // a mini-roundabout: a roundabout with its exit, like a ring of ways (the exit road's
+                // name; what follows goes on from here as after a turn)
+                val ins = Instruction(Sign.USE_ROUNDABOUT, name).also { it.isRoundabout = true; it.exitNumber = miniExitNow; it.exited = true }
+                val before = AngleCalc.calcOrientation(doublePrevLat, doublePrevLon, prevLat, prevLon)
+                var after = AngleCalc.calcOrientation(prevLat, prevLon, latitude, longitude)
+                after = AngleCalc.alignOrientation(before, after)
+                ins.radian = after - before
+                ins.clockwise = leftHandTraffic
+                prevInstructionPrevOrientation = prevOrientation
+                prevOrientation = before
+                prevInstructionName = prevName
+                prevInstruction = ins; ways.add(ins)
+                prevName = name
             } else {
                 val sign = getTurn(edge, baseNode, prevNode, adjNode, name)
                 if (sign != Sign.IGNORE) {
@@ -282,6 +307,39 @@ class InstructionsBuilder(
         }
     }
 
+    /**
+     * The exit taken at [node] when it is a mini-roundabout, from [arrival] onto [departure]: the arms
+     * of the node in the order the traffic goes round it (anticlockwise; clockwise where traffic keeps
+     * left) from the arrival, counting only those that can be driven out of it (an arm that only
+     * enters is no exit, as on a ring of ways); the arrival arm itself comes last (going back the way
+     * one came). 0 when [node] is not a mini-roundabout or has fewer than three arms (a point on a
+     * road, not a junction).
+     */
+    internal fun miniExit(arrival: PathEdge, departure: PathEdge, node: Int): Int {
+        if (miniRoundabouts.isEmpty() || java.util.Arrays.binarySearch(miniRoundabouts, node) < 0) return 0
+        val edges = ArrayList<Int>(6); val exits = ArrayList<Boolean>(6)
+        miniIt.setBaseNode(node)
+        while (miniIt.next()) {
+            if (miniIt.adjNode == node) continue // a loop on the node itself
+            edges.add(miniIt.edge); exits.add(miniIt.get(profile.access))
+        }
+        if (edges.size < 3) return 0
+        val lat = graph.lat(node); val lon = graph.lon(node)
+        fun bearing(e: Int): Double { val (la, lo) = pointForOrientation(e, node); return AngleCalc.calcAzimuth(lat, lon, la, lo) }
+        val from = bearing(arrival.edge)
+        // how far round from the arrival: anticlockwise = the bearing going down
+        fun round(e: Int): Double {
+            val d = if (leftHandTraffic) (bearing(e) - from + 360.0) % 360.0 else (from - bearing(e) + 360.0) % 360.0
+            return if (e == arrival.edge || d < 1e-6) 360.0 else d
+        }
+        var n = 0
+        for (i in edges.indices.sortedBy { round(edges[it]) }) {
+            if (exits[i]) n++
+            if (edges[i] == departure.edge) return if (exits[i]) n else 0
+        }
+        return 0
+    }
+
     // --- accessori sugli archi ---------------------------------------------------------------
 
     private fun isRoundabout(edge: Int): Boolean { tmpIt.setEdge(edge, graph.nodeA(edge)); return tmpIt.get(sh.roundabout) }
@@ -304,6 +362,8 @@ class InstructionsBuilder(
     }
 
     companion object {
+        /** Countries where traffic keeps left (their roundabouts go clockwise). */
+        val LEFT_HAND_TRAFFIC = setOf("GB", "UK", "IE", "MT", "CY", "IM", "JE", "GG")
         const val MAX_U_TURN_DISTANCE = 35.0
         /** Velocità uguali per le istruzioni sui grafi NAVMASTER (km/h, due passi di velocità). */
         const val NAVMASTER_SPEED_TOLERANCE = 10.0

@@ -37,6 +37,9 @@ navmaster-engine
                                          --dem-source: la fonte scritta nel grafo, altrimenti il file SOURCE della cartella o «hgt»;
                                          --report: le barriere e i divieti che chiudono il camion sulle strade principali, con la sua deviazione)
   info <cartella-grafo>                                          riepilogo del grafo
+  rotonde <cartella-grafo> [--report=<file.tsv>] [--profile=heavyvehicle]
+                                         controlla che ogni rotonda (anelli e mini-rotatorie) sia annunciata come rotonda
+                                         con la sua uscita; --report: i casi da guardare (anelli interrotti, rotonde senza etichetta…)
   route <cartella-grafo> <lat,lon> <lat,lon> [--profile=driving-hgv] [--weighting=fastest|shortest|recommended]
         [--avoid=highways,tollways,ferries,fords] [--height=4.0 --weight=40 --width=2.55 --length=18.75 --hazmat] [--no-turn-costs] [--no-ch]
 """
@@ -48,7 +51,28 @@ fun main(args: Array<String>) {
         "info" -> info(args.drop(1))
         "route" -> route(args.drop(1))
         "bench" -> bench(args.drop(1))
+        "rotonde" -> roundabouts(args.drop(1))
         else -> { println("comando sconosciuto: ${args[0]}\n${USAGE.trimIndent()}"); exitProcess(1) }
+    }
+}
+
+/** Il controllo di tutte le rotonde del grafo ([it.navmaster.engine.instructions.RoundaboutAudit]). */
+private fun roundabouts(args: List<String>) {
+    val positional = args.filter { !it.startsWith("--") }
+    require(positional.size == 1) { "uso: rotonde <cartella-grafo> [--report=<file.tsv>] [--profile=heavyvehicle]" }
+    RoutingGraph.load(File(positional[0])).use { rg ->
+        val t0 = System.nanoTime()
+        val r = it.navmaster.engine.instructions.RoundaboutAudit(rg, opt(args, "profile") ?: "heavyvehicle").run()
+        print(r)
+        println("tempo: ${(System.nanoTime() - t0) / 1_000_000_000} s")
+        opt(args, "report")?.let { f ->
+            File(f).absoluteFile.parentFile?.mkdirs()
+            File(f).printWriter().use { w ->
+                w.println("tipo\tlat\tlon\tdettaglio")
+                for (x in r.findings.sortedBy { it.kind }) w.println(x.tsv())
+            }
+            println("rapporto: $f (${r.findings.size} righe)")
+        }
     }
 }
 
