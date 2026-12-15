@@ -76,6 +76,11 @@ class InstructionsBuilder(
     private val miniRoundabouts: IntArray = IntArray(0),
     /** Traffic on the left ([LEFT_HAND_TRAFFIC]): a mini-roundabout's exits are counted clockwise. */
     private val leftHandTraffic: Boolean = false,
+    /**
+     * The edges of the roundabouts drawn without their tag, sorted ([UntaggedRings]): a ring of a
+     * roundabout like those tagged `junction=roundabout`.
+     */
+    private val untaggedRingEdges: IntArray = IntArray(0),
 ) {
     /** La tolleranza delle velocità: grafo NAVMASTER e camion. */
     private val navmasterSpeeds = navmasterSpeeds && profile.profile.name == TERRAIN_PROFILE
@@ -130,7 +135,7 @@ class InstructionsBuilder(
                         // un'uscita allo stesso nodo in cui si entra nella rotatoria?
                         outIt.setBaseNode(baseNode)
                         while (outIt.next()) {
-                            if (outIt.adjNode != prevNode && !outIt.get(sh.roundabout) && outIt.get(profile.access)) { ins.increaseExitNumber(); break }
+                            if (outIt.adjNode != prevNode && !ring(outIt) && outIt.get(profile.access)) { ins.increaseExitNumber(); break }
                         }
                         prevOrientation = AngleCalc.calcOrientation(doublePrevLat, doublePrevLon, prevLat, prevLon)
                         var orientation = AngleCalc.calcOrientation(prevLat, prevLon, latitude, longitude)
@@ -145,7 +150,7 @@ class InstructionsBuilder(
                 // ogni nodo della rotatoria con almeno un'uscita conta come uscita
                 outIt.setBaseNode(adjNode)
                 while (outIt.next()) {
-                    if (!outIt.get(sh.roundabout) && outIt.get(profile.access)) { prevInstruction!!.increaseExitNumber(); break }
+                    if (!ring(outIt) && outIt.get(profile.access)) { prevInstruction!!.increaseExitNumber(); break }
                 }
             } else if (prevInRoundabout) {
                 val ra = prevInstruction!!
@@ -342,7 +347,10 @@ class InstructionsBuilder(
 
     // --- accessori sugli archi ---------------------------------------------------------------
 
-    private fun isRoundabout(edge: Int): Boolean { tmpIt.setEdge(edge, graph.nodeA(edge)); return tmpIt.get(sh.roundabout) }
+    private fun isRoundabout(edge: Int): Boolean { tmpIt.setEdge(edge, graph.nodeA(edge)); return ring(tmpIt) }
+    /** A ring of a roundabout: tagged, or drawn without its tag ([untaggedRingEdges]). */
+    private fun ring(e: it.navmaster.engine.storage.BaseGraph.EdgeIterator): Boolean =
+        e.get(sh.roundabout) || (untaggedRingEdges.isNotEmpty() && java.util.Arrays.binarySearch(untaggedRingEdges, e.edge) >= 0)
     private fun roadClassOf(edge: Int): RoadClass { tmpIt.setEdge(edge, graph.nodeA(edge)); return tmpIt.get(sh.roadClass) }
     private fun linkOf(edge: Int): Boolean { tmpIt.setEdge(edge, graph.nodeA(edge)); return tmpIt.get(sh.roadClassLink) }
     private fun sameRoadClassAndLink(e1: Int, e2: Int) = roadClassOf(e1) == roadClassOf(e2) && linkOf(e1) == linkOf(e2)

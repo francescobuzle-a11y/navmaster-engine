@@ -109,6 +109,9 @@ class RoutingGraph private constructor(
     /** The nodes that are a mini-roundabout, sorted ([it.navmaster.engine.storage.MiniRoundabouts]); empty in older graphs. */
     var miniRoundabouts: IntArray = IntArray(0); private set
 
+    /** The edges of the roundabouts drawn without their tag, sorted ([it.navmaster.engine.instructions.UntaggedRings]); empty in older graphs. */
+    var untaggedRingEdges: IntArray = IntArray(0); private set
+
     /** CH disponibili, per chiave `<encoder>_<weighting>` (es. `heavyvehicle_recommended`). */
     val chStorages = LinkedHashMap<String, CHStorage>()
     /** Landmark del core (l'insieme completo, `allow_all`), per chiave della preparazione core. */
@@ -500,6 +503,8 @@ class RoutingGraph private constructor(
             val stats = importer.import(source)
             rg.miniRoundabouts = importer.miniRoundabouts
             it.navmaster.engine.storage.MiniRoundabouts.save(gdir, rg.miniRoundabouts)
+            rg.untaggedRingEdges = it.navmaster.engine.instructions.UntaggedRings.run { edgesOf(find(graph, encoding)) }
+            it.navmaster.engine.instructions.UntaggedRings.save(gdir, rg.untaggedRingEdges)
             rg.speedModel = (profiles.firstOrNull { it.options.speedModel == SpeedModel.NAVMASTER } ?: profiles.first()).options.speedModel.id
             rg.country = profiles.firstNotNullOfOrNull { it.options.country }
             // i motori di prima non sanno del peso NAVMASTER né dei divieti di transito: per loro il grafo ha un formato sconosciuto
@@ -538,6 +543,7 @@ class RoutingGraph private constructor(
             check(tc.loadExisting()) { "costi di svolta non caricabili da $dir" }
             val rg = RoutingGraph(dir, encoding, graph, tc, GuidanceStore.load(gdir, graph.names), PointStore.load(gdir))
             rg.miniRoundabouts = it.navmaster.engine.storage.MiniRoundabouts.load(gdir)
+            rg.untaggedRingEdges = it.navmaster.engine.instructions.UntaggedRings.load(gdir)
             rg.coreVersion = props.get("core_version")?.toIntOrNull() ?: 1
             rg.coreWide = props.get("core_kind") == "wide"
             rg.speedModel = props.get("speed_model")?.takeIf { it.isNotBlank() } ?: "ors"

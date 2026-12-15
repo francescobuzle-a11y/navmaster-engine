@@ -869,6 +869,7 @@ class DirectionsService(private val graphs: RoutingGraph, private val limits: Di
         // mini-roundabouts announced as roundabouts on the NAVMASTER graphs (the ORS ones stay as ORS: parity)
         val instructionsBuilder = InstructionsBuilder(graphs.graph, graphs.encoding, pe, navmasterSpeeds = navmasterGraph,
             miniRoundabouts = if (navmasterGraph) graphs.miniRoundabouts else IntArray(0),
+            untaggedRingEdges = if (navmasterGraph) graphs.untaggedRingEdges else IntArray(0),
             leftHandTraffic = graphs.country?.uppercase() in InstructionsBuilder.LEFT_HAND_TRAFFIC)
         val stepBuilder = OrsStepBuilder(StepOptions(request.language, request.units, request.maneuvers, request.htmlFormat))
         val geometry = PointList(256)
