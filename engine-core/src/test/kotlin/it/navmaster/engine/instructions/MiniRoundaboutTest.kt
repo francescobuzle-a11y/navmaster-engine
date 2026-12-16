@@ -40,11 +40,11 @@ class MiniRoundaboutTest {
         6L to (45.0015 to 9.002),      // NE
     )
 
-    private class Arm(val to: Long, val oneway: String? = null, val name: String)
+    private class Arm(val to: Long, val oneway: String? = null, val name: String, val highway: String = "secondary")
 
     private fun source(arms: List<Arm>, mini: Boolean): OsmSource {
         val wayList = arms.mapIndexed { i, a ->
-            val tags = HashMap(mapOf("highway" to "secondary", "name" to a.name, "maxspeed" to "50"))
+            val tags = HashMap(mapOf("highway" to a.highway, "name" to a.name, "maxspeed" to "50"))
             a.oneway?.let { tags["oneway"] = "yes" }
             // "in": drawn towards the centre, "out": from it
             val ids = if (a.oneway == "in") longArrayOf(a.to, 1) else longArrayOf(1, a.to)
@@ -68,7 +68,8 @@ class MiniRoundaboutTest {
     )
 
     /** The instructions from arm [from] through C to arm [to]: (sign, exit) of each, and the step text in Italian. */
-    private fun drive(arms: List<Arm>, from: Long, to: Long, mini: Boolean = true, useMini: Boolean = true, leftHand: Boolean = false): Pair<List<Pair<Int, Int>>, List<String>> {
+    private fun drive(arms: List<Arm>, from: Long, to: Long, mini: Boolean = true, useMini: Boolean = true, leftHand: Boolean = false,
+                      fromTwin: Int = 0, toTwin: Int = 0): Pair<List<Pair<Int, Int>>, List<String>> {
         val encoding = GraphEncoding(profiles)
         val dir = Files.createTempDirectory("nme-mini").toFile().also { it.deleteOnExit() }
         return BaseGraph(GraphDirectory(dir), encoding.registry).use { graph ->
@@ -76,13 +77,14 @@ class MiniRoundaboutTest {
             importer.import(source(arms, mini))
             fun node(id: Long) = nodes.getValue(id).let { (la, lo) -> (0 until graph.nodeCount).first { abs(graph.lat(it) - la) < 1e-7 && abs(graph.lon(it) - lo) < 1e-7 } }
             val c = node(1); val a = node(from); val b = node(to)
-            fun edge(x: Int, y: Int) = (0 until graph.edgeCount).first { e -> graph.nodeA(e) == x && graph.nodeB(e) == y || graph.nodeA(e) == y && graph.nodeB(e) == x }
-            fun pathEdge(x: Int, y: Int): PathEdge {
-                val e = edge(x, y)
+            // the n-th edge between x and y (a way drawn twice gives two)
+            fun edge(x: Int, y: Int, n: Int) = (0 until graph.edgeCount).filter { e -> graph.nodeA(e) == x && graph.nodeB(e) == y || graph.nodeA(e) == y && graph.nodeB(e) == x }[n]
+            fun pathEdge(x: Int, y: Int, n: Int): PathEdge {
+                val e = edge(x, y, n)
                 val pl = PointList(); pl.add(graph.lat(x), graph.lon(x)); pl.add(graph.lat(y), graph.lon(y))
                 return PathEdge(e, graph.nodeA(e) != x, x, y, pl, graph.distance(e), 1000L, 1.0, graph.name(e))
             }
-            val path = RoutePath(listOf(pathEdge(a, c), pathEdge(c, b)), 0.0, 2000L, 2.0)
+            val path = RoutePath(listOf(pathEdge(a, c, fromTwin), pathEdge(c, b, toTwin)), 0.0, 2000L, 2.0)
             val builder = InstructionsBuilder(graph, encoding, encoding.profile("heavyvehicle"), true,
                 miniRoundabouts = if (useMini) importer.miniRoundabouts else IntArray(0), leftHandTraffic = leftHand)
             val ins = builder.build(path)
@@ -162,5 +164,32 @@ class MiniRoundaboutTest {
         // a graph without the file (built before): no mini-roundabouts, nothing else changes
         File(dir, MiniRoundabouts.FILE).delete()
         RoutingGraph.load(dir, mmap = false).use { assertEquals(0, it.miniRoundabouts.size) }
+    }
+
+    /** The crossroads with its southern road drawn twice in OSM (a service road laid over it, as in Sidcup and Metz). */
+    private val crossTwin = cross + Arm(5, name = "Doppione", highway = "service")
+
+    @Test
+    fun `a road drawn twice is one arm - its twin edge is no extra exit`() {
+        for (t in 0..1) assertEquals(Sign.USE_ROUNDABOUT to 1, drive(crossTwin, 2, 5, toTwin = t).first[1], "W → S (right) by edge $t")
+        assertEquals(Sign.USE_ROUNDABOUT to 2, drive(crossTwin, 2, 3).first[1], "W → E (straight on): S counted once")
+        assertEquals(Sign.USE_ROUNDABOUT to 3, drive(crossTwin, 2, 4).first[1], "W → N (left)")
+        for (t in 0..1) assertEquals(Sign.USE_ROUNDABOUT to 1, drive(crossTwin, 5, 3, fromTwin = t).first[1], "S → E (right) from edge $t")
+        // back the way one came, onto the twin: the last of the four roads, not the fifth
+        assertEquals(Sign.USE_ROUNDABOUT to 4, drive(crossTwin, 5, 5, fromTwin = 0, toTwin = 1).first[1], "S → S by the twin")
+        assertEquals(Sign.USE_ROUNDABOUT to 4, drive(crossTwin, 5, 5, fromTwin = 1, toTwin = 0).first[1], "S → S by the twin, the other way")
+    }
+
+    @Test
+    fun `the check counts a road drawn twice once`() {
+        val dir = Files.createTempDirectory("nme-mini-twin").toFile().also { it.deleteOnExit() }
+        val (rg, _) = RoutingGraph.build(source(crossTwin, true), dir, profiles)
+        rg.use {
+            val r = RoundaboutAudit(it).run()
+            println(r)
+            assertEquals(1, r.miniJunctions)
+            assertEquals(20, r.miniPairs) // 5 edges, each to the 4 others
+            assertEquals(r.miniPairs, r.miniPairsOk, r.findings.joinToString("\n") { f -> f.tsv() })
+        }
     }
 }

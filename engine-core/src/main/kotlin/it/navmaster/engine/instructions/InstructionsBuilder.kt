@@ -10,6 +10,7 @@ import it.navmaster.engine.storage.ProfileEncoding
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 /** Segnali di GraphHopper (`Instruction.*`). */
 object Sign {
@@ -314,35 +315,53 @@ class InstructionsBuilder(
 
     /**
      * The exit taken at [node] when it is a mini-roundabout, from [arrival] onto [departure]: the arms
-     * of the node in the order the traffic goes round it (anticlockwise; clockwise where traffic keeps
-     * left) from the arrival, counting only those that can be driven out of it (an arm that only
-     * enters is no exit, as on a ring of ways); the arrival arm itself comes last (going back the way
-     * one came). 0 when [node] is not a mini-roundabout or has fewer than three arms (a point on a
-     * road, not a junction).
+     * of the node ([miniArms]) in the order the traffic goes round it (anticlockwise; clockwise where
+     * traffic keeps left) from the arrival, counting only those that can be driven out of it (an arm
+     * that only enters is no exit, as on a ring of ways); the arrival arm itself comes last (going back
+     * the way one came). 0 when [node] is not a mini-roundabout or has fewer than three arms (a point
+     * on a road, not a junction).
      */
     internal fun miniExit(arrival: PathEdge, departure: PathEdge, node: Int): Int {
-        if (miniRoundabouts.isEmpty() || java.util.Arrays.binarySearch(miniRoundabouts, node) < 0) return 0
-        val edges = ArrayList<Int>(6); val exits = ArrayList<Boolean>(6)
+        val arms = miniArms(node) ?: return 0
+        if (arms.size < 3) return 0
+        val arr = arms.firstOrNull { arrival.edge in it.edges } ?: return 0
+        // how far round from the arrival: anticlockwise = the bearing going down
+        fun round(a: MiniArm): Double {
+            if (a === arr) return 360.0
+            return if (leftHandTraffic) (a.bearing - arr.bearing + 360.0) % 360.0 else (arr.bearing - a.bearing + 360.0) % 360.0
+        }
+        var n = 0
+        for (a in arms.sortedBy { round(it) }) {
+            if (a.exit) n++
+            if (departure.edge in a.edges) return if (a.exit) n else 0
+        }
+        return 0
+    }
+
+    /** One arm of a mini-roundabout: a direction out of the node, with its edges and whether one can leave by it. */
+    internal class MiniArm(val bearing: Double, var exit: Boolean, val edges: ArrayList<Int>)
+
+    /**
+     * The arms of [node] when it is a mini-roundabout (null when it is not), one per direction: a way
+     * drawn twice in OpenStreetMap (a service road laid over the street, December 2026: Elm Road in
+     * Sidcup, Rue du Lavoir in Metz) gives twin edges that leave the node by the same first point, and
+     * counting them twice put one exit too many, the twin of the arrival among them. Loops on the node
+     * itself are no arm.
+     */
+    internal fun miniArms(node: Int): List<MiniArm>? {
+        if (miniRoundabouts.isEmpty() || java.util.Arrays.binarySearch(miniRoundabouts, node) < 0) return null
+        val lat = graph.lat(node); val lon = graph.lon(node)
+        val arms = ArrayList<MiniArm>(5)
         miniIt.setBaseNode(node)
         while (miniIt.next()) {
             if (miniIt.adjNode == node) continue // a loop on the node itself
-            edges.add(miniIt.edge); exits.add(miniIt.get(profile.access))
+            val e = miniIt.edge; val exit = miniIt.get(profile.access)
+            val (la, lo) = pointForOrientation(e, node)
+            val b = AngleCalc.calcAzimuth(lat, lon, la, lo)
+            val twin = arms.firstOrNull { val d = abs(it.bearing - b) % 360.0; min(d, 360.0 - d) < SAME_DIRECTION_DEGREES }
+            if (twin == null) arms.add(MiniArm(b, exit, arrayListOf(e))) else { twin.exit = twin.exit || exit; twin.edges.add(e) }
         }
-        if (edges.size < 3) return 0
-        val lat = graph.lat(node); val lon = graph.lon(node)
-        fun bearing(e: Int): Double { val (la, lo) = pointForOrientation(e, node); return AngleCalc.calcAzimuth(lat, lon, la, lo) }
-        val from = bearing(arrival.edge)
-        // how far round from the arrival: anticlockwise = the bearing going down
-        fun round(e: Int): Double {
-            val d = if (leftHandTraffic) (bearing(e) - from + 360.0) % 360.0 else (from - bearing(e) + 360.0) % 360.0
-            return if (e == arrival.edge || d < 1e-6) 360.0 else d
-        }
-        var n = 0
-        for (i in edges.indices.sortedBy { round(edges[it]) }) {
-            if (exits[i]) n++
-            if (edges[i] == departure.edge) return if (exits[i]) n else 0
-        }
-        return 0
+        return arms
     }
 
     // --- accessori sugli archi ---------------------------------------------------------------
@@ -373,6 +392,8 @@ class InstructionsBuilder(
         /** Countries where traffic keeps left (their roundabouts go clockwise). */
         val LEFT_HAND_TRAFFIC = setOf("GB", "UK", "IE", "MT", "CY", "IM", "JE", "GG")
         const val MAX_U_TURN_DISTANCE = 35.0
+        /** Two arms of a mini-roundabout this close in bearing leave by the same road (a way drawn twice). */
+        const val SAME_DIRECTION_DEGREES = 0.01
         /** Velocità uguali per le istruzioni sui grafi NAVMASTER (km/h, due passi di velocità). */
         const val NAVMASTER_SPEED_TOLERANCE = 10.0
         /** Il profilo con le salite, le discese e le curve ([it.navmaster.engine.profile.VehicleProfile.climb]). */

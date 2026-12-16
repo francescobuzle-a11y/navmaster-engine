@@ -175,7 +175,9 @@ class RoundaboutAudit(private val rg: RoutingGraph, profileName: String = "heavy
                 arms.add(it1.edge)
             }
             if (onRing) { r.add(Finding("mini-su-anello", graph.lat(m), graph.lon(m), "highway=mini_roundabout su un nodo di un anello junction=roundabout")); continue }
-            if (arms.size < 3) continue // a point on a road: no junction, nothing to say
+            // one arm per direction, as the guidance counts them: a way drawn twice is one road
+            val dirs = builder.miniArms(m) ?: continue
+            if (dirs.size < 3) continue // a point on a road: no junction, nothing to say
             r.miniJunctions++
             for (a in arms) {
                 val from = graph.nodeA(a).let { if (it == m) graph.nodeB(a) else it }
@@ -185,7 +187,10 @@ class RoundaboutAudit(private val rg: RoutingGraph, profileName: String = "heavy
                     it1.setEdge(b, m); if (!it1.get(pe.access)) continue // no way out by this arm
                     r.miniPairs++
                     val ra = roundabouts(listOf(pathEdge(a, from), pathEdge(b, m)))
-                    if (ra.size == 1 && ra[0].exitNumber in 1 until arms.size) r.miniPairsOk++
+                    // the exit is one of the other directions; back by the twin of the arrival it is the last one
+                    val back = dirs.any { a in it.edges && b in it.edges }
+                    val last = if (back) dirs.size else dirs.size - 1
+                    if (ra.size == 1 && ra[0].exitNumber in 1..last) r.miniPairsOk++
                     else r.add(Finding("mini-istruzione", graph.lat(m), graph.lon(m),
                         "da ${graph.name(a).ifEmpty { "?" }} a ${graph.name(b).ifEmpty { "?" }}: " +
                             (if (ra.isEmpty()) "nessuna rotonda annunciata" else "uscita ${ra.map { it.exitNumber }}")))
