@@ -166,7 +166,7 @@ class MiniRoundaboutTest {
         RoutingGraph.load(dir, mmap = false).use { assertEquals(0, it.miniRoundabouts.size) }
     }
 
-    /** The crossroads with its southern road drawn twice in OSM (a service road laid over it, as in Sidcup and Metz). */
+    /** The crossroads with its southern road drawn twice in OSM (a service road laid over it, as in Sidcup and near Metz). */
     private val crossTwin = cross + Arm(5, name = "Doppione", highway = "service")
 
     @Test

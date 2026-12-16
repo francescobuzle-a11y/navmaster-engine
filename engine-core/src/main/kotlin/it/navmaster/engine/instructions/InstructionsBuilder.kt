@@ -344,7 +344,7 @@ class InstructionsBuilder(
     /**
      * The arms of [node] when it is a mini-roundabout (null when it is not), one per direction: a way
      * drawn twice in OpenStreetMap (a service road laid over the street, December 2026: Elm Road in
-     * Sidcup, Rue du Lavoir in Metz) gives twin edges that leave the node by the same first point, and
+     * Sidcup, Rue du Lavoir near Metz) gives twin edges that leave the node by the same first point, and
      * counting them twice put one exit too many, the twin of the arrival among them. Loops on the node
      * itself are no arm.
      */
