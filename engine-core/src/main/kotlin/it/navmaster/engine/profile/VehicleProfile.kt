@@ -142,7 +142,7 @@ abstract class VehicleProfile(
         if (highway == "residential") speed = min(speed, residentialCap)
         val fwd: Boolean
         val bwd: Boolean
-        if (isOneway(way) || roundabout) {
+        if (isOneway(way) || roundabout || circularOneway(way)) {
             fwd = isForwardOneway(way)
             bwd = isBackwardOneway(way)
         } else {
@@ -251,6 +251,16 @@ abstract class VehicleProfile(
     protected fun isOneway(way: OsmWay): Boolean =
         way.hasTag("oneway", oneways) || way.hasTag("vehicle:backward") || way.hasTag("vehicle:forward") ||
             way.hasTag("motor_vehicle:backward") || way.hasTag("motor_vehicle:forward")
+
+    /**
+     * A ring tagged `junction=circular` (a rotary, a traffic circle) goes one way unless tagged
+     * `oneway=no`, as GraphHopper, OSRM and Valhalla read it; ORS reads it two-way, and so did the
+     * engine until December 2026, which let the route go round it against the traffic (the roundabout
+     * check of the graphs found most two-way rings were such, e.g. Via dell'Osmannoro near Florence).
+     * NAVMASTER graphs only: ORS graphs keep ORS parity.
+     */
+    protected fun circularOneway(way: OsmWay): Boolean =
+        way.hasTag("junction", "circular") && !way.hasTag("oneway", "no", "false", "0")
 
     protected fun isBackwardOneway(way: OsmWay): Boolean =
         way.hasTag("oneway", "-1") || way.hasTag("vehicle:forward", "no") || way.hasTag("motor_vehicle:forward", "no")

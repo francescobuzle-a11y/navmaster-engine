@@ -108,4 +108,22 @@ class SpeedModelTest {
             assertEquals(stored, pe.speed.get(f, false))
         }
     }
+
+    @Test
+    fun `a junction=circular ring goes one way unless tagged oneway=no, on NAVMASTER graphs only`() {
+        fun dirs(profile: VehicleProfile, vararg tags: Pair<String, String>): Pair<Boolean, Boolean> {
+            val w = way(*tags); val r = profile.analyse(w, profile.access(w), 30.0)!!
+            return r.forward to r.backward
+        }
+        for (p in listOf(hgv("IT"), car("IT"))) {
+            assertEquals(true to false, dirs(p, "highway" to "secondary", "junction" to "circular"), "circular senza oneway")
+            assertEquals(true to false, dirs(p, "highway" to "secondary", "junction" to "circular", "oneway" to "yes"))
+            assertEquals(false to true, dirs(p, "highway" to "secondary", "junction" to "circular", "oneway" to "-1"))
+            assertEquals(true to true, dirs(p, "highway" to "secondary", "junction" to "circular", "oneway" to "no"), "circular a doppio senso")
+            assertEquals(true to false, dirs(p, "highway" to "secondary", "junction" to "roundabout"))
+        }
+        // ORS: two ways, as before
+        assertEquals(true to true, dirs(HgvProfile(), "highway" to "secondary", "junction" to "circular"))
+        assertEquals(true to true, dirs(CarProfile(), "highway" to "secondary", "junction" to "circular"))
+    }
 }
